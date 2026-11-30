@@ -97,3 +97,48 @@ L2 打包、真实窗口投递及串口保活测试留待阶段 3。Finder 菜�
 | `node scripts/coport/check-upstream-diff.mjs` | 0 | 0.12 | 相对 `54869e10` 的 160 个差异路径全部登记。 |
 
 日志与测量结果在本机 `dist/coport-l2-evidence/`，签名产物在 `dist/coport-l2/`。两处均由 Git 忽略。下一步由编排方在干净只读上下文执行统一审查，随后进行 L4 Finder、Dock 和拖放体验验收。
+
+## R1 独立审查与修复记录
+
+累计独立审查 **1 轮**。R1 审查范围为 `ffb875f5..254a8349`。以下修复合并后交给编排方执行一次 R2 增量核验。
+
+| 编号 | R1 发现与修复 | 对应提交 | 验证 |
+|---|---|---|---|
+| P1-1 | Ubuntu Lint 调用 macOS 原生 `plutil`。两份 workflow 改用纯 JS 验证 XML 结构与实体还原，macOS CI 同时执行 `plutil` 原生校验。 | `5774b956` | 目录 L0 通过，含 XML 与 shell 参数往返。第 1 步的本机 Node 22 与模拟非 darwin 分支通过。远端 CI 待运行。 |
+| P1-2 | 全局 SSH 或串口 profile 可能被误用来打开目录。目录入口显式选择本地 profile，并将同一选择用于新标签和右侧分屏。 | `830e5aba`、本提交 | 本地 profile 选择 L0 与串口作为全局默认的 L2 通过。新标签和右侧分屏均为实际本地终端，`pwd` 和最近记录吻合。 |
+| P2-1 | 关窗确认或渲染器销毁可能丢掉已出队的外部路径。窗口标记关窗中状态，投递跳过该窗口，等待处理回执并在中断时重选。取消关闭后该窗口恢复可接收。 | `5774b956`、`830e5aba` | L0 覆盖关窗、取消、就绪前销毁和投递中断。L2 覆盖 LaunchServices 与第二实例重新唤醒。 |
+| P2-2 | 并发打开目录时，等待 profile 或标签参数可能使分屏上下文失效。对目录打开串行调度，在真正创建分屏前重新核对焦点和窗格数。 | `830e5aba` | L0 覆盖并发与同步边界，L2 覆盖串口/ADB 分屏及批量首项分屏、次项新标签。 |
+| P2-3 | `open -- -dash-dir` 的字面参数可能被丢弃。主进程按原顺序保留分隔符后的路径，渲染器补齐旧形态的尾随参数且避免重复。 | `5774b956`、`830e5aba`、本提交 | L0 覆盖混合参数和打开标志。L2 从真实隔离 cwd 执行此命令并核对 `pwd`。 |
+| P2-4 | 提前词法折叠 `..` 会忽略符号链接遍历。含父段路径先让文件系统遍历，再从真实路径解析目录或文件父目录。 | `5774b956`、本提交 | L0 覆盖临时链接和 macOS `/var/..`，L2 使用真实链接核对 shell `pwd`。 |
+| P2-5 | 主进程同步 I/O 与用于日志的重复解析会阻塞批次处理。原始路径去重后以有界并发异步解析，主进程记录来源与原始数量，详细结果在解析端记录。 | `5774b956` | L0 覆盖去重、错误、顺序和截断。L2 原生批次收到 7 条，打开前 5 条并报告 2 条跳过。 |
+| P2-6 | 多窗口开关会停留在旧状态，部分装卸后也需要重读磁盘。严格检查两份 workflow，装卸尝试后广播，经主窗口主 frame 校验。Settings 订阅并重读，失败时报告错误并同步实际状态。 | `5774b956`、`830e5aba`、本提交 | L0 覆盖部分安装，L2 窗口 B 实时跟随窗口 A 开启和关闭，隔离 Tabby workflow 保留。 |
+| P2-7 | 原 L2 缺少七类运行态与交互断言。补齐原生冷启动/无窗唤醒/热打开/批次、原生选择结果确认与取消、双窗口收藏和设置同步、CDK 标签排序、智能批量分屏、非本地默认 profile，以及符号链接父段和连字符目录。 | 本提交 | 七组 L2 断言全部通过。`local_folder_shell.mjs` 对签名产物制作临时隔离副本，以独立 bundle ID 保证 LaunchServices 只投递到测试实例。目录选择在渲染器的原生弹窗调用处返回夹具结果。 |
+
+两项 P3 暂按 R1 建议保留，待 G3 真机验收时一并交用户拍板。
+
+1. 速开面板直输路径经 `trim()` 去掉尾随空格。
+2. 慢提交返回错误时，可能覆写提交后已经编辑的输入。
+
+### R1 收尾门禁
+
+环境为 macOS 27.0.1（26A434，arm64）、Node 26.4.0、Yarn 1.22.22、Electron 43.7.0。原始逐项日志与命令结果保存在 Git 忽略目录 `dist/coport-l2-evidence/r1-closeout/`，签名产物在 `dist/coport-l2/`。
+
+| 命令 | 退出码 | 耗时（秒） | 实测结果 |
+|---|---:|---:|---|
+| `node --experimental-strip-types --test scripts/coport/sim/local-folder-shell.test.mjs` | 0 | 0.86 | 11 项通过，500 条目扫描 5.77 ms。 |
+| `node --experimental-strip-types --test tabby-local/test/localDirectoryQuickOpen.test.ts` | 0 | 0.39 | 11 项通过，500 候选过滤 2.32 ms。 |
+| `npm run test:ssh-term` | 0 | 0.52 | 47 项通过。 |
+| `npm run test:unit` | 0 | 0.39 | 11 项通过。 |
+| `node --experimental-strip-types --test scripts/coport/sim/serial-profiles.test.mjs` | 0 | 0.12 | 2 项通过。 |
+| `node scripts/coport/sim/build-fixtures.mjs && node --test scripts/coport/sim/serial-arbitration.test.cjs scripts/coport/sim/mcp-peer-uid.test.cjs` | 0 | 2.11 | 14 项通过。 |
+| `npm run build:typings` | 0 | 14.15 | 全部内置插件声明生成通过。 |
+| `npm run lint` | 0 | 19.96 | 零错误、零警告。 |
+| `npm run build` | 0 | 42.18 | 原生组件、主进程、渲染器、插件和 Web 构建通过。 |
+| `node scripts/prepackage-plugins.mjs` | 0 | 3.20 | 插件打包依赖准备完成。 |
+| `COPORT_BUILD_OUTPUT=dist/coport-l2 node scripts/build-macos.mjs` | 0 | 42.56 | Coport.app、DMG 和 ZIP 打包并 ad-hoc 签名通过。 |
+| `codesign --verify --deep --strict dist/coport-l2/mac-arm64/Coport.app && codesign --verify --strict dist/coport-l2/mac-arm64/Coport.app/Contents/MacOS/coport-mcp` | 0 | 0.49 | 应用与 MCP shim 签名验证通过。 |
+| `node scripts/coport/sim/local_folder_shell.mjs dist/coport-l2/mac-arm64/Coport.app` | 0 | 34.38 | A–G 与 P2-7 的七组断言全部通过。500 条目首屏 21.80 ms，逐键过滤 3.20, 3.20, 2.30, 2.10 ms，峰值 3.20 ms。七条原生路径归为一批，打开五条，原 MCP 串口会话持续可读写。 |
+| `python3 scripts/coport/sim/coport_shells.py dist/coport-l2/mac-arm64/Coport.app` | 0 | 25.73 | 本地终端、串口、ADB、SSH、MCP 和文件面板回归通过。ADB 文件面板 1,000 项过滤峰值 4.00 ms。 |
+| `node scripts/coport/check-upstream-diff.mjs` | 0 | 0.10 | 相对 `54869e10` 的 162 个差异路径全部登记。 |
+
+逐项日志命名为 `01.log` 至 `15.log`。`results.jsonl` 汇总命令、退出码与耗时，`commit.txt` 关联最终提交。
