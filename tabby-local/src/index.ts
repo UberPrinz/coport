@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms'
 import { NgbModule } from '@ng-bootstrap/ng-bootstrap'
 import { ToastrModule } from 'ngx-toastr'
 
-import TabbyCorePlugin, { HostAppService, ToolbarButtonProvider, TabRecoveryProvider, ConfigProvider, HotkeysService, HotkeyProvider, TabContextMenuItemProvider, CLIHandler, ProfileProvider } from 'tabby-core'
+import TabbyCorePlugin, { AppService, HostAppService, ToolbarButtonProvider, TabRecoveryProvider, ConfigProvider, HotkeysService, HotkeyProvider, TabContextMenuItemProvider, CLIHandler, ProfileProvider } from 'tabby-core'
 import TabbyTerminalModule from 'tabby-terminal'
 import { SettingsTabProvider } from 'tabby-settings'
 
@@ -13,8 +13,10 @@ import { ShellSettingsTabComponent } from './components/shellSettingsTab.compone
 import { EnvironmentEditorComponent } from './components/environmentEditor.component'
 import { LocalProfileSettingsComponent } from './components/localProfileSettings.component'
 import { CommandLineEditorComponent } from './components/commandLineEditor.component'
+import { DirectoryQuickOpenModalComponent } from './components/directoryQuickOpenModal.component'
 
 import { TerminalService } from './services/terminal.service'
+import { LocalDirectoryOpenService } from './services/localDirectoryOpen.service'
 
 import { ButtonProvider } from './buttonProvider'
 import { RecoveryProvider } from './recoveryProvider'
@@ -58,6 +60,7 @@ import { LocalProfilesService } from './profiles'
         EnvironmentEditorComponent,
         CommandLineEditorComponent,
         LocalProfileSettingsComponent,
+        DirectoryQuickOpenModalComponent,
     ],
     exports: [
         TerminalTabComponent,
@@ -70,7 +73,11 @@ export default class LocalTerminalModule { // eslint-disable-line @typescript-es
         hotkeys: HotkeysService,
         terminal: TerminalService,
         hostApp: HostAppService,
+        app: AppService,
+        directoryOpen: LocalDirectoryOpenService,
     ) {
+        directoryOpen.registerQuickOpenModal(DirectoryQuickOpenModalComponent)
+
         hotkeys.hotkey$.subscribe(async (hotkey) => {
             if (hotkey === 'new-tab') {
                 terminal.openTab()
@@ -78,10 +85,21 @@ export default class LocalTerminalModule { // eslint-disable-line @typescript-es
             if (hotkey === 'new-window') {
                 hostApp.newWindow()
             }
+            if (hotkey === 'open-directory-terminal') {
+                directoryOpen.openQuickOpenModal()
+            }
+        })
+
+        app.tabBarFilesDropped$.subscribe(paths => {
+            void directoryOpen.openPaths(paths, {
+                allowFileParent: true,
+                overrideMode: 'default',
+                source: 'tab-bar-drop',
+            })
         })
     }
 }
 
-export { TerminalTabComponent }
-export { TerminalService }
+export { TerminalTabComponent, DirectoryQuickOpenModalComponent }
+export { TerminalService, LocalDirectoryOpenService }
 export * from './api'

@@ -2,7 +2,10 @@ export interface CLIEvent {
     argv: {
         _: string[],
         // Commands are hardcoded for now
-        directory?: string,
+        directory?: string | string[],
+        split?: boolean,
+        newTab?: boolean,
+        'new-tab'?: boolean,
         command?: string[],
         profileName?: string,
         text?: string,

@@ -9,6 +9,7 @@ export class TerminalConfigProvider extends ConfigProvider {
             environment: {},
             setComSpec: false,
             windowsRefreshEnvironment: true,
+            directoryOpenMode: 'smart',
         },
     }
 
@@ -21,6 +22,9 @@ export class TerminalConfigProvider extends ConfigProvider {
                 'new-tab': [
                     '⌘-T',
                 ],
+                'open-directory-terminal': [
+                    '⌘-O',
+                ],
             },
         },
         [Platform.Windows]: {
@@ -31,6 +35,9 @@ export class TerminalConfigProvider extends ConfigProvider {
                 'new-tab': [
                     'Ctrl-Shift-T',
                 ],
+                'open-directory-terminal': [
+                    'Ctrl-Shift-O',
+                ],
             },
         },
         [Platform.Linux]: {
@@ -40,6 +47,9 @@ export class TerminalConfigProvider extends ConfigProvider {
             hotkeys: {
                 'new-tab': [
                     'Ctrl-Shift-T',
+                ],
+                'open-directory-terminal': [
+                    'Ctrl-Shift-O',
                 ],
             },
         },

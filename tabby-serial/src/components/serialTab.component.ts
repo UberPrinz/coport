@@ -14,6 +14,7 @@ import { SerialSession, BAUD_RATES, SerialProfile } from '../api'
     animations: BaseTerminalTabComponent.animations,
 })
 export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialProfile> {
+    readonly preferRightSplitForExternalShell = true
     session: SerialSession|null = null
     Platform = Platform
     private lastWrite: Promise<void> = Promise.resolve()

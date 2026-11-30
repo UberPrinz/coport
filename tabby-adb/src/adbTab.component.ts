@@ -11,6 +11,7 @@ import { AdbFileBackend } from './adbFileBackend'
 })
 export class AdbTabComponent extends TerminalTabComponent {
     @Input() serial: string
+    readonly preferRightSplitForExternalShell = true
     enableToolbar = true
     showFiles = false
     remotePath = '/'

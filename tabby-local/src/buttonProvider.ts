@@ -2,12 +2,14 @@
 import { Injectable } from '@angular/core'
 import { ToolbarButtonProvider, ToolbarButton, TranslateService } from 'tabby-core'
 import { TerminalService } from './services/terminal.service'
+import { LocalDirectoryOpenService } from './services/localDirectoryOpen.service'
 
 /** @hidden */
 @Injectable()
 export class ButtonProvider extends ToolbarButtonProvider {
     constructor (
         private terminal: TerminalService,
+        private directoryOpen: LocalDirectoryOpenService,
         private translate: TranslateService,
     ) {
         super()
@@ -21,6 +23,14 @@ export class ButtonProvider extends ToolbarButtonProvider {
                 touchBarNSImage: 'NSTouchBarAddDetailTemplate',
                 click: () => {
                     this.terminal.openTab()
+                },
+            },
+            {
+                icon: require('./icons/folder-terminal.svg'),
+                title: this.translate.instant('Open terminal in folder'),
+                touchBarNSImage: 'NSImageNameFolderTemplate',
+                click: () => {
+                    this.directoryOpen.openQuickOpenModal()
                 },
             },
         ]

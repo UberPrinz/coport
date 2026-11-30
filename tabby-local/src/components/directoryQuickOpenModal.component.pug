@@ -1,0 +1,116 @@
+.modal-body(data-coport-quick-open='true')
+    .search-header
+        i.fas.fa-folder-open.search-icon
+        input.form-control.search-input(
+            #filterInput,
+            type='text',
+            [(ngModel)]='filter',
+            (ngModelChange)='onFilterChange()',
+            [placeholder]='"Filter folders or enter /path or ~/path..."|translate',
+            autocomplete='off',
+            spellcheck='false',
+            data-coport-quick-open-input='true'
+        )
+        button.btn.btn-link.clear-btn(
+            *ngIf='filter.length > 0',
+            type='button',
+            (click)='clearFilter()',
+            [title]='"Clear"|translate'
+        )
+            i.fas.fa-times
+
+    .error-banner(
+        *ngIf='errorMessage',
+        role='alert',
+        data-coport-quick-open-error='true'
+    )
+        i.fas.fa-exclamation-circle.me-2
+        span {{errorMessage}}
+
+    .directory-list
+        a.directory-item.direct-path-item(
+            *ngIf='isDirectPath',
+            href='#',
+            [class.active]='selectedIndex === -1',
+            (click)='onSelectDirectPath($event)',
+            (mouseenter)='selectedIndex = -1',
+            data-coport-quick-open-direct='true',
+            [attr.data-coport-selected]='selectedIndex === -1 ? "true" : "false"'
+        )
+            i.fas.fa-terminal.item-icon
+            .item-main
+                .item-title-row
+                    span.item-name(translate) Open path directly
+                .item-path {{filter.trim()}}
+            .item-actions
+                span.action-pill(*ngIf='selectedIndex === -1') {{primaryActionLabel}}
+
+        ng-container(*ngFor='let entry of entries; let i = index')
+            .group-header(*ngIf='shouldShowGroupHeader(i)') {{getGroupLabel(entry.group)}}
+            a.directory-item(
+                #item,
+                href='#',
+                [class.active]='selectedIndex === i',
+                (click)='onSelectEntry($event, entry)',
+                (mouseenter)='selectedIndex = i',
+                data-coport-quick-open-item='true',
+                [attr.data-coport-path]='entry.path',
+                [attr.data-coport-group]='entry.group',
+                [attr.data-coport-selected]='selectedIndex === i ? "true" : "false"'
+            )
+                i.fas.fa-folder.item-icon([class.favorite-icon]='entry.isFavorite')
+                .item-main
+                    .item-title-row
+                        span.item-name
+                            ng-container(*ngFor='let seg of entry.nameSegments')
+                                mark.match-highlight(*ngIf='seg.highlighted') {{seg.text}}
+                                ng-container(*ngIf='!seg.highlighted') {{seg.text}}
+                        span.group-pill(*ngIf='hasQuery') {{getGroupLabel(entry.group)}}
+                    .item-path
+                        ng-container(*ngFor='let seg of entry.pathSegments')
+                            mark.match-highlight(*ngIf='seg.highlighted') {{seg.text}}
+                            ng-container(*ngIf='!seg.highlighted') {{seg.text}}
+                .item-actions
+                    span.action-pill(*ngIf='selectedIndex === i') {{primaryActionLabel}}
+                    button.star-btn(
+                        type='button',
+                        [class.starred]='entry.isFavorite',
+                        (click)='onToggleFavorite($event, entry)',
+                        [title]='(entry.isFavorite ? "Remove from favorites" : "Add to favorites")|translate',
+                        data-coport-quick-open-star='true',
+                        [attr.data-coport-favorite]='entry.isFavorite ? "true" : "false"'
+                    )
+                        i([class]='entry.isFavorite ? "fas fa-star" : "far fa-star"')
+
+        ng-container(*ngIf='downloadsLoaded && !downloadsAvailable && !hasQuery')
+            .group-header {{getGroupLabel('downloads')}}
+            .downloads-notice(data-coport-quick-open-downloads-notice='true')
+                i.fas.fa-info-circle.me-2
+                span {{downloadsNoticeText}}
+
+        .empty-state(*ngIf='entries.length === 0 && !isDirectPath && downloadsLoaded')
+            span(*ngIf='hasQuery', translate) No matching folders. Enter a full path starting with / or ~, or browse below.
+            span(*ngIf='!hasQuery', translate) No folders listed yet. Type a path or browse to open a local terminal.
+
+    .quick-open-footer
+        button.btn.btn-sm.btn-link.browse-btn(
+            type='button',
+            (click)='onBrowse($event)',
+            data-coport-quick-open-browse='true'
+        )
+            i.fas.fa-folder-open.me-2
+            span(translate) Browse other folder...
+
+        .shortcut-hints
+            span.hint-item([attr.data-coport-quick-open-primary-action]='primaryAction')
+                kbd Enter
+                span {{primaryActionLabel}}
+            span.hint-item(
+                *ngIf='canToggleAction',
+                [attr.data-coport-quick-open-secondary-action]='secondaryAction'
+            )
+                kbd {{toggleShortcutLabel}}
+                span {{secondaryActionLabel}}
+            span.hint-item
+                kbd Esc
+                span(translate) Close

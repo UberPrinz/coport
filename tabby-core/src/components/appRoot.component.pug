@@ -23,8 +23,18 @@ title-bar(
         .tab-bar(
             *ngIf='!hostWindow.isFullscreen || config.store.appearance.tabsInFullscreen',
             [class.tab-bar-no-controls-overlay]='hostApp.platform == Platform.macOS',
+            [class.file-drop-active]='tabBarFileDropActive',
+            data-coport-tabbar-drop='true',
+            [attr.data-coport-tabbar-drop-active]='tabBarFileDropActive ? "true" : "false"',
+            (dragenter)='onTabBarDragEnter($event)',
+            (dragover)='onTabBarDragOver($event)',
+            (dragleave)='onTabBarDragLeave($event)',
+            (drop)='onTabBarDrop($event)',
             (dblclick)='!isTitleBarNeeded() && toggleMaximize()'
         )
+            .tab-bar-drop-hint(*ngIf='tabBarFileDropActive', data-coport-tabbar-drop-hint='true')
+                i.fas.fa-folder-open.me-2
+                span(translate) Drop folder to open terminal
             .inset.background(*ngIf='hostApp.platform == Platform.macOS \
             && !hostWindow.isFullscreen \
             && config.store.appearance.frame == "thin" \

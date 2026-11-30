@@ -60,8 +60,13 @@
                     .form-line(*ngIf='platform.isShellIntegrationSupported()')
                         .header
                             .title(translate) Shell integration
-                            .description(translate) Allows quickly opening a terminal in the selected folder
-                        toggle([ngModel]='isShellIntegrationInstalled', (ngModelChange)='toggleShellIntegration()')
+                            .description(*ngIf='hostApp.platform === Platform.macOS', translate) Adds Coport Finder Quick Actions ("Open Coport here" and "Paste path into Coport")
+                            .description(*ngIf='hostApp.platform !== Platform.macOS', translate) Allows quickly opening a terminal in the selected folder
+                        toggle(
+                            [ngModel]='isShellIntegrationInstalled',
+                            (ngModelChange)='toggleShellIntegration()',
+                            data-coport-setting='shell-integration'
+                        )
 
                     .form-line(*ngIf='hostApp.platform !== Platform.Web')
                         .header

@@ -93,6 +93,12 @@ export abstract class BaseTabComponent extends BaseComponent {
     hasFocus = false
 
     /**
+     * Whether externally opened local shells should prefer splitting right
+     * of this tab when smart split mode is active.
+     */
+    readonly preferRightSplitForExternalShell: boolean = false
+
+    /**
      * Ping this if your recovery state has been changed and you want
      * your tab state to be saved sooner
      */

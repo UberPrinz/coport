@@ -9,6 +9,10 @@ export class LocalTerminalHotkeyProvider extends HotkeyProvider {
             id: 'new-tab',
             name: this.translate.instant('New tab'),
         },
+        {
+            id: 'open-directory-terminal',
+            name: this.translate.instant('Open terminal in folder'),
+        },
     ]
 
     constructor (private translate: TranslateService) { super() }

@@ -29,7 +29,7 @@ export function installLocalDirectoryIpc (isolatedDir: string): void {
 
     ipcMain.handle('coport-local-dir:resolve-paths', (event, request?: Parameters<typeof resolveLocalDirectoryPaths>[0]) => {
         requireMainFrame(event)
-        if (!Array.isArray(request?.paths) || request.paths.some(path => typeof path !== 'string') ||
+        if (!request || !Array.isArray(request.paths) || request.paths.some(path => typeof path !== 'string') ||
             typeof request.allowFileParent !== 'boolean' || (request.cwd !== undefined && typeof request.cwd !== 'string')) {
             throw new Error('Invalid local directory path request')
         }

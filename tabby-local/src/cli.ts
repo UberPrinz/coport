@@ -3,6 +3,8 @@ import * as fs from 'mz/fs'
 import { Injectable } from '@angular/core'
 import { CLIHandler, CLIEvent, AppService, ConfigService, HostWindowService, ProfilesService, NotificationsService, PlatformService, TranslateService } from 'tabby-core'
 import { TerminalService } from './services/terminal.service'
+import { LocalDirectoryOpenService } from './services/localDirectoryOpen.service'
+import { DirectoryOpenOverride } from './utils/localDirectoryQuickOpen'
 
 @Injectable()
 export class TerminalCLIHandler extends CLIHandler {
@@ -12,6 +14,7 @@ export class TerminalCLIHandler extends CLIHandler {
     constructor (
         private hostWindow: HostWindowService,
         private terminal: TerminalService,
+        private directoryOpen: LocalDirectoryOpenService,
         private platform: PlatformService,
         private translate: TranslateService,
     ) {
@@ -22,7 +25,7 @@ export class TerminalCLIHandler extends CLIHandler {
         const op = event.argv._[0]
 
         if (op === 'open') {
-            this.handleOpenDirectory(path.resolve(event.cwd, event.argv.directory!))
+            await this.handleOpenDirectories(event)
         } else if (op === 'run') {
             await this.handleRunCommand(event.argv.command!)
         } else {
@@ -32,16 +35,24 @@ export class TerminalCLIHandler extends CLIHandler {
         return true
     }
 
-    private async handleOpenDirectory (directory: string) {
-        if (directory.length > 1 && (directory.endsWith('/') || directory.endsWith('\\'))) {
-            directory = directory.substring(0, directory.length - 1)
-        }
-        if (await fs.exists(directory)) {
-            if ((await fs.stat(directory)).isDirectory()) {
-                this.terminal.openTab(undefined, directory)
-                this.hostWindow.bringToFront()
-            }
-        }
+    private async handleOpenDirectories (event: CLIEvent) {
+        const parsedDirectories = Array.isArray(event.argv.directory)
+            ? event.argv.directory.filter((item): item is string => typeof item === 'string')
+            : typeof event.argv.directory === 'string'
+                ? [event.argv.directory]
+                : []
+        const directories = parsedDirectories.length > 0 ? parsedDirectories : [event.cwd]
+        const newTab = Boolean(event.argv.newTab ?? event.argv['new-tab'])
+        const split = Boolean(event.argv.split)
+        const overrideMode: DirectoryOpenOverride = newTab ? 'new-tab' : split ? 'split-right' : 'default'
+
+        await this.directoryOpen.openPaths(directories, {
+            cwd: event.cwd,
+            allowFileParent: true,
+            overrideMode,
+            source: 'cli',
+            bringToFront: true,
+        })
     }
 
     private async handleRunCommand (command: string[]) {
@@ -78,6 +89,7 @@ export class OpenPathCLIHandler extends CLIHandler {
 
     constructor (
         private terminal: TerminalService,
+        private directoryOpen: LocalDirectoryOpenService,
         private profiles: ProfilesService,
         private hostWindow: HostWindowService,
         private notifications: NotificationsService,
@@ -89,15 +101,25 @@ export class OpenPathCLIHandler extends CLIHandler {
         const op = event.argv._[0]
         const opAsPath = op ? path.resolve(event.cwd, op) : null
 
-        const profile = await this.terminal.getDefaultProfile()
-
-        if (opAsPath && (await fs.lstat(opAsPath)).isDirectory()) {
-            this.terminal.openTab(profile, opAsPath)
-            this.hostWindow.bringToFront()
-            return true
-        }
-
         if (opAsPath && await fs.exists(opAsPath)) {
+            let isDir = false
+            try {
+                isDir = (await fs.stat(opAsPath)).isDirectory()
+            } catch {
+                isDir = false
+            }
+            if (isDir) {
+                await this.directoryOpen.openPaths([opAsPath], {
+                    cwd: event.cwd,
+                    allowFileParent: false,
+                    overrideMode: 'default',
+                    source: 'cli',
+                    bringToFront: true,
+                })
+                return true
+            }
+
+            const profile = await this.terminal.getDefaultProfile()
             if (opAsPath.endsWith('.sh') || opAsPath.endsWith('.command')) {
                 profile.options!.pauseAfterExit = true
                 profile.options?.args?.push(opAsPath)
