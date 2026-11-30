@@ -114,7 +114,7 @@ L2 打包、真实窗口投递及串口保活测试留待阶段 3。Finder 菜�
 | P2-6 | 多窗口开关会停留在旧状态，部分装卸后也需要重读磁盘。严格检查两份 workflow，装卸尝试后广播，经主窗口主 frame 校验。Settings 订阅并重读，失败时报告错误并同步实际状态。 | `5774b956`、`830e5aba`、本提交 | L0 覆盖部分安装，L2 窗口 B 实时跟随窗口 A 开启和关闭，隔离 Tabby workflow 保留。 |
 | P2-7 | 原 L2 缺少七类运行态与交互断言。补齐原生冷启动/无窗唤醒/热打开/批次、原生选择结果确认与取消、双窗口收藏和设置同步、CDK 标签排序、智能批量分屏、非本地默认 profile，以及符号链接父段和连字符目录。 | 本提交 | 七组 L2 断言全部通过。`local_folder_shell.mjs` 对签名产物制作临时隔离副本，以独立 bundle ID 保证 LaunchServices 只投递到测试实例。目录选择在渲染器的原生弹窗调用处返回夹具结果。 |
 
-两项 P3 暂按 R1 建议保留，待 G3 真机验收时一并交用户拍板。
+R1 保留两项 P3 供 G3 真机验收裁决。
 
 1. 速开面板直输路径经 `trim()` 去掉尾随空格。
 2. 慢提交返回错误时，可能覆写提交后已经编辑的输入。
@@ -153,5 +153,11 @@ L2 打包、真实窗口投递及串口保活测试留待阶段 3。Finder 菜�
   3. **[R2·边缘 P2]** CLI 传入显式空字符串参数（如 `Coport open ""`）时，`extractOpenDirectoriesFromCLI` 过滤空串后回落为当前目录 `cwd`，而非返回 `empty` 错误（`tabby-local/src/utils/localDirectoryQuickOpen.ts:242,258`）。
   4. **[R1·P3]** 速开面板直输路径经 `trim()` 去掉尾随空格（`tabby-local/src/components/directoryQuickOpenModal.component.ts:343`）。
   5. **[R1·P3]** 速开面板慢提交返回错误时，可能覆写提交期间用户已改写输入后的状态（`tabby-local/src/components/directoryQuickOpenModal.component.ts:180,343`）。
-- **当前状态**：`L4 / G3 真机验收就绪`（被测代码提交：`7c7c50dc3a2a40604441cf0152bd40a8b21dfdb7`）。
-- **下一动作**：交付用户执行 L4 真机体验验收并拍板上述边缘项；通过后推送分支、创建 PR 并跟进远端 CI 至 G4。
+
+## G3 真机验收通过
+
+- **当前状态**：G3 真机验收通过，推送分支并创建 PR 跟进远端 CI。
+- **被测代码提交**：`7c7c50dc3a2a40604441cf0152bd40a8b21dfdb7`。
+- **安装与签名**：`node scripts/coport/install-macos.mjs --from dist/coport-l2/mac-arm64/Coport.app --force-quit` 安装至 `/Applications/Coport.app`，版本 `1.0.239-nightly.0`，bundle ID 为 `local.coport.app`。`codesign --verify --deep --strict /Applications/Coport.app` 通过。安装自动注册了 `~/Library/Services/Open Coport here.workflow` 与 `~/Library/Services/Paste path into Coport.workflow`。
+- **用户验收**：通过。用户确认 Finder 快速操作、Dock 和标签栏拖放、终端正文区拖放、串口右侧分屏、`Command + O` 目录速开及设置项体验均符合预期。
+- **用户裁决**：上述全部 5 项遗留边缘项（3 项 R2 边缘 P2 和 2 项 R1 P3）明确放行，无需追修。
