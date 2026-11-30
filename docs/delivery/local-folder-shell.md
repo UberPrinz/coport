@@ -142,3 +142,16 @@ L2 打包、真实窗口投递及串口保活测试留待阶段 3。Finder 菜�
 | `node scripts/coport/check-upstream-diff.mjs` | 0 | 0.10 | 相对 `54869e10` 的 162 个差异路径全部登记。 |
 
 逐项日志命名为 `01.log` 至 `15.log`。`results.jsonl` 汇总命令、退出码与耗时，`commit.txt` 关联最终提交。
+
+## R2 增量关闭核验与 G3 就绪
+
+- **累计独立审查轮次**：**2 轮**（R1 首审 + R2 增量核验，按 `dev-flow` 最多 2 轮硬刹车收敛，不再开启第 3 轮）。
+- **核验范围**：`254a834984548438dd4820df862dc7e26acc20ae..7c7c50dc3a2a40604441cf0152bd40a8b21dfdb7`（干净只读上下文，直接采信 `7c7c50dc` 同提交 15 条门禁证据）。
+- **结论**：R1 报告的全部 **2 项 P1 + 7 项 P2 均已确认关闭**，**无残留或新引入的 P0 / P1**；按两轮硬刹车将 R2 新指出的 3 项边缘 P2 与 R1 保留的 2 项 P3 一并提交用户在 **G3 真机验收**时拍板（放行或按需追修）：
+  1. **[R2·边缘 P2]** 同一批次同时传入等价目录（如 `Coport open /var/tmp/../tmp /var/tmp`）时，含 `..` 路径经 `realpath` 解析为 `/private/var/tmp` 而无 `..` 路径保留 `/var/tmp`，字符串去重会占用两个批量名额（`app/lib/coport/openPathQueue.ts:82,119`）。
+  2. **[R2·边缘 P2]** 含 `..` 且末段为指向文件的符号链接（如 `Coport open /var/../etc/localtime`）时，先对整条路径做 `realpath` 再取父目录会落到链接目标的父目录，而非该链接所在的 `/etc`（`app/lib/coport/openPathQueue.ts:85`）。
+  3. **[R2·边缘 P2]** CLI 传入显式空字符串参数（如 `Coport open ""`）时，`extractOpenDirectoriesFromCLI` 过滤空串后回落为当前目录 `cwd`，而非返回 `empty` 错误（`tabby-local/src/utils/localDirectoryQuickOpen.ts:242,258`）。
+  4. **[R1·P3]** 速开面板直输路径经 `trim()` 去掉尾随空格（`tabby-local/src/components/directoryQuickOpenModal.component.ts:343`）。
+  5. **[R1·P3]** 速开面板慢提交返回错误时，可能覆写提交期间用户已改写输入后的状态（`tabby-local/src/components/directoryQuickOpenModal.component.ts:180,343`）。
+- **当前状态**：`L4 / G3 真机验收就绪`（被测代码提交：`7c7c50dc3a2a40604441cf0152bd40a8b21dfdb7`）。
+- **下一动作**：交付用户执行 L4 真机体验验收并拍板上述边缘项；通过后推送分支、创建 PR 并跟进远端 CI 至 G4。
