@@ -46,8 +46,8 @@ export class ShellIntegrationService {
 
     private get servicesDir (): string {
         const isolatedDir = this.electron.app.commandLine.getSwitchValue('user-data-dir')
-        if (isolatedDir && process.env.COPORT_TEST_SERVICES_DIR) {
-            return path.resolve(process.env.COPORT_TEST_SERVICES_DIR)
+        if (isolatedDir) {
+            return path.resolve(process.env.COPORT_TEST_SERVICES_DIR ?? path.join(isolatedDir, 'Services'))
         }
         return path.join(homedir(), 'Library', 'Services')
     }
@@ -65,7 +65,9 @@ export class ShellIntegrationService {
             } else {
                 removeCoportWorkflows(this.servicesDir)
             }
-            await refreshCoportWorkflowServices()
+            if (!this.electron.app.commandLine.hasSwitch('user-data-dir')) {
+                await refreshCoportWorkflowServices()
+            }
             console.info('coport: Finder Quick Actions updated', context)
         } catch (error) {
             console.error('coport: could not update Finder Quick Actions', { ...context, errorMessage: error.message })

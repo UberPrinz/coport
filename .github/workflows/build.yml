@@ -45,6 +45,11 @@ jobs:
     - name: Test Coport serial profiles
       run: node --experimental-strip-types --test scripts/coport/sim/serial-profiles.test.mjs
 
+    - name: Test Coport local folder shell
+      run: |
+        node --experimental-strip-types --test scripts/coport/sim/local-folder-shell.test.mjs
+        node --experimental-strip-types --test tabby-local/test/localDirectoryQuickOpen.test.ts
+
     - name: Build typings
       run: yarn run build:typings
 

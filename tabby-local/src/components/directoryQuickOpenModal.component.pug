@@ -83,7 +83,6 @@
                         i([class]='entry.isFavorite ? "fas fa-star" : "far fa-star"')
 
         ng-container(*ngIf='downloadsLoaded && !downloadsAvailable && !hasQuery')
-            .group-header {{getGroupLabel('downloads')}}
             .downloads-notice(data-coport-quick-open-downloads-notice='true')
                 i.fas.fa-info-circle.me-2
                 span {{downloadsNoticeText}}

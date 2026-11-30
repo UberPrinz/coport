@@ -2,7 +2,7 @@
 import { marker as _ } from '@biesbjerg/ngx-translate-extract-marker'
 import * as yaml from 'js-yaml'
 import { debounce } from 'utils-decorators/dist/esm/debounce/debounce'
-import { Component, Inject, Input, HostBinding, Injector } from '@angular/core'
+import { Component, Inject, Input, HostBinding, Injector, NgZone } from '@angular/core'
 import {
     ConfigService,
     BaseTabComponent,
@@ -33,6 +33,7 @@ export class SettingsTabComponent extends BaseTabComponent {
     configDefaults: any
     configFile: string
     isShellIntegrationInstalled = false
+    updatingShellIntegration = false
     showConfigDefaults = false
     allLanguages = LocaleService.allLanguages
     @HostBinding('class.pad-window-controls') padWindowControls = false
@@ -45,6 +46,7 @@ export class SettingsTabComponent extends BaseTabComponent {
         public platform: PlatformService,
         public locale: LocaleService,
         private app: AppService,
+        private zone: NgZone,
         @Inject(SettingsTabProvider) public settingsProviders: SettingsTabProvider[],
         translate: TranslateService,
         injector: Injector,
@@ -68,16 +70,30 @@ export class SettingsTabComponent extends BaseTabComponent {
     }
 
     async ngOnInit () {
-        this.isShellIntegrationInstalled = await this.platform.isShellIntegrationInstalled()
+        const installed = await this.platform.isShellIntegrationInstalled()
+        this.zone.run(() => { this.isShellIntegrationInstalled = installed })
     }
 
-    async toggleShellIntegration () {
-        if (!this.isShellIntegrationInstalled) {
-            await this.platform.installShellIntegration()
-        } else {
-            await this.platform.uninstallShellIntegration()
+    async toggleShellIntegration (checkbox: HTMLInputElement) {
+        if (this.updatingShellIntegration) {
+            return
         }
-        this.isShellIntegrationInstalled = await this.platform.isShellIntegrationInstalled()
+        this.updatingShellIntegration = true
+        let installed = this.isShellIntegrationInstalled
+        try {
+            if (checkbox.checked) {
+                await this.platform.installShellIntegration()
+            } else {
+                await this.platform.uninstallShellIntegration()
+            }
+            installed = await this.platform.isShellIntegrationInstalled()
+        } finally {
+            this.zone.run(() => {
+                this.isShellIntegrationInstalled = installed
+                checkbox.checked = installed
+                this.updatingShellIntegration = false
+            })
+        }
     }
 
     ngOnDestroy () {

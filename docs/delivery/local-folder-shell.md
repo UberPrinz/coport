@@ -66,3 +66,34 @@ L2 打包、真实窗口投递及串口保活测试留待阶段 3。Finder 菜�
 | `npm run lint` | 通过（0 错误，0 警告）。 |
 | `npm run build` | 原生组件、typings、主进程、渲染进程、全部插件与 web webpack 及 Angular 模板编译通过。 |
 | `node scripts/coport/check-upstream-diff.mjs` | 相对 `54869e10` 的 159 个差异路径均已登记。 |
+
+## 阶段 3 · macOS 打包仿真与 L0–L2 收尾
+
+- 分支 `feat/local-folder-shell`，基线 `f7e1eaf989f839ad219232f86be0218610bc9999`。
+- 新增打包 L2 仿真，覆盖 LaunchServices 冷启动、第二实例唤醒、MCP 串口保活、普通文件回退、批量截断、串口和 ADB 智能分屏、速开性能与状态持久化、标签栏与终端正文的真实文件拖放，以及隔离目录内的 Finder 快速操作安装和卸载。
+- Shell 集成开关等待当前装卸完成后同步状态，避免快速切换时重复执行安装。隔离实例只管理显式夹具目录或配置目录下的 `Services`，且跳过系统服务缓存刷新。Downloads 不可用时，面板显示原因提示并省略分组标题。
+- GitHub Actions 的 `Lint` job 新增两套目录速开 L0 测试。远端 CI 待编排方推进，本阶段审查与 CI 修复轮次均为 0。
+
+### 收尾门禁
+
+环境为 macOS 27.0.1（26A434，arm64）、Node 26.4.0、Yarn 1.22.22 和 Electron 43.7.0。下表记录生成本阶段提交前以同一份可执行源码运行的实测结果。另用 Node 22.23.5 执行两套新增 L0，16 项通过。
+
+| 命令 | 退出码 | 耗时（秒） | 实测结果 |
+|---|---:|---:|---|
+| `node --experimental-strip-types --test scripts/coport/sim/local-folder-shell.test.mjs` | 0 | 1.26 | 9 项通过。500 条目扫描 14.44 ms，保留前 20 条。 |
+| `node --experimental-strip-types --test tabby-local/test/localDirectoryQuickOpen.test.ts` | 0 | 0.54 | 7 项通过。500 候选过滤 4.89 ms，覆盖收藏 50 条和最近 20 条上限。 |
+| `npm run test:ssh-term` | 0 | 0.78 | 47 项通过。 |
+| `npm run test:unit` | 0 | 1.12 | 11 项通过。 |
+| `node --experimental-strip-types --test scripts/coport/sim/serial-profiles.test.mjs` | 0 | 0.16 | 2 项通过。 |
+| `node scripts/coport/sim/build-fixtures.mjs && node --test scripts/coport/sim/serial-arbitration.test.cjs scripts/coport/sim/mcp-peer-uid.test.cjs` | 0 | 4.23 | 14 项通过。 |
+| `npm run build:typings` | 0 | 17.51 | 内置插件声明生成通过。 |
+| `npm run lint` | 0 | 18.39 | 零错误、零警告。 |
+| `npm run build` | 0 | 46.70 | 原生组件、主进程、渲染进程、插件和 Web 编译通过。 |
+| `node scripts/prepackage-plugins.mjs` | 0 | 3.19 | 打包插件依赖准备完成。 |
+| `COPORT_BUILD_OUTPUT=dist/coport-l2 node scripts/build-macos.mjs` | 0 | 41.72 | arm64 Coport.app、DMG 和 ZIP 打包及 ad-hoc 签名通过。 |
+| `codesign --verify --deep --strict dist/coport-l2/mac-arm64/Coport.app && codesign --verify --strict dist/coport-l2/mac-arm64/Coport.app/Contents/MacOS/coport-mcp` | 0 | 0.29 | 应用和 MCP shim 签名验证通过。 |
+| `node scripts/coport/sim/local_folder_shell.mjs dist/coport-l2/mac-arm64/Coport.app` | 0 | 23.79 | A–G 全部通过。500 条目首屏 25.00 ms，逐键过滤 2.70, 2.40, 2.20, 1.80 ms，串口持续输出并保留同一 MCP 会话。7 个目录打开前 5 个，提示跳过 2 个。 |
+| `python3 scripts/coport/sim/coport_shells.py dist/coport-l2/mac-arm64/Coport.app` | 0 | 21.76 | 通过本地、ADB、SSH、串口、MCP、文件面板及关窗清理回归。ADB 文件面板 1,000 项过滤峰值 2.60 ms。 |
+| `node scripts/coport/check-upstream-diff.mjs` | 0 | 0.12 | 相对 `54869e10` 的 160 个差异路径全部登记。 |
+
+日志与测量结果在本机 `dist/coport-l2-evidence/`，签名产物在 `dist/coport-l2/`。两处均由 Git 忽略。下一步由编排方在干净只读上下文执行统一审查，随后进行 L4 Finder、Dock 和拖放体验验收。
