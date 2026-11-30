@@ -364,12 +364,12 @@ export class Window {
                     app.dock?.hide()
                     this.dockHidden = true
                 }
-                this.window.setAlwaysOnTop(true, 'screen-saver', 1)
-                if (!this.window.isVisibleOnAllWorkspaces()) {
-                    this.window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+                window.setAlwaysOnTop(true, 'screen-saver', 1)
+                if (!window.isVisibleOnAllWorkspaces()) {
+                    window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
                 }
-                if (this.window.fullScreenable) {
-                    this.window.setFullScreenable(false)
+                if (window.fullScreenable) {
+                    window.setFullScreenable(false)
                 }
             } else {
                 if (this.dockHidden) {
@@ -382,11 +382,11 @@ export class Window {
                 if (window.isAlwaysOnTop()) {
                     window.setAlwaysOnTop(false)
                 }
-                if (this.window.isVisibleOnAllWorkspaces()) {
-                    this.window.setVisibleOnAllWorkspaces(false)
+                if (window.isVisibleOnAllWorkspaces()) {
+                    window.setVisibleOnAllWorkspaces(false)
                 }
-                if (!this.window.fullScreenable) {
-                    this.window.setFullScreenable(true)
+                if (!window.fullScreenable) {
+                    window.setFullScreenable(true)
                 }
             }
         }

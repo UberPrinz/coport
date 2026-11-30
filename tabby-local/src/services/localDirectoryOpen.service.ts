@@ -9,23 +9,28 @@ import {
     HostWindowService,
     LogService,
     Logger,
+    NewTabParameters,
     NotificationsService,
+    PartialProfile,
     PlatformService,
     ProfilesService,
     SplitTabComponent,
     TabsService,
     TranslateService,
 } from 'tabby-core'
+import { LocalProfile } from '../api'
 import { TerminalTabComponent } from '../components/terminalTab.component'
 import { TerminalService } from './terminal.service'
 import { resolveGuestCWD } from '../wslPath'
 import {
     DirectoryOpenAction,
+    DirectoryOpenCoordinator,
     DirectoryOpenMode,
     DirectoryOpenOverride,
     LocalDirectoryScopeState,
     LocalDirectoryStateChangeListener,
     LocalDirectoryStateClient,
+    createDirectoryOpenCoordinator,
     createLocalDirectoryStateClient,
     normalizeDirectoryOpenMode,
     resolveDirectoryOpenAction,
@@ -85,6 +90,12 @@ export interface OpenPathsOutcome {
     openedTabs: TerminalTabComponent[]
     truncatedCount: number
     errors: ResolvePathError[]
+    failureMessage?: string
+}
+
+interface PreparedLocalTab {
+    profile: PartialProfile<LocalProfile>
+    splitParams: NewTabParameters<BaseTabComponent> | null
 }
 
 export interface ActiveSplitContext {
@@ -103,6 +114,7 @@ interface ElectronInvokeRenderer {
 export class LocalDirectoryOpenService {
     private logger: Logger
     private stateClient: LocalDirectoryStateClient
+    private openCoordinator: DirectoryOpenCoordinator = createDirectoryOpenCoordinator()
     private quickOpenModalComponent: Type<unknown> | null = null
     private quickOpenModalRef: NgbModalRef | null = null
 
@@ -260,22 +272,99 @@ export class LocalDirectoryOpenService {
 
         const openedDirectories: string[] = []
         const openedTabs: TerminalTabComponent[] = []
-        const splitContext = this.getActiveSplitContext()
-        const configuredMode = this.getConfiguredMode()
+        let failureMessage: string | undefined = undefined
 
-        for (let i = 0; i < resolved.directories.length; i++) {
-            const directory = resolved.directories[i]
-            const tab = await this.openResolvedDirectory(directory, {
-                source: options.source,
-                configuredMode,
-                overrideMode: options.overrideMode ?? 'default',
-                splitContext,
-                batchIndex: i,
-            })
-            if (tab) {
-                openedDirectories.push(directory)
-                openedTabs.push(tab)
-                this.recordVisit(directory)
+        if (resolved.directories.length > 0) {
+            const batchResults = await this.openCoordinator.runBatch<SplitTabComponent, BaseTabComponent, PreparedLocalTab>(
+                resolved.directories,
+                options.overrideMode ?? 'default',
+                {
+                    getConfiguredMode: () => this.getConfiguredMode(),
+                    getActiveSplitContext: () => this.getActiveSplitContext(),
+                    getCurrentTabs: () => this.app.tabs,
+                    getActiveTab: () => this.app.activeTab,
+                    getSplitChildren: split => split.getAllTabs(),
+                    onActionResolved: info => {
+                        this.logger.info('Opening local directory terminal', {
+                            source: options.source,
+                            configuredMode: info.configuredMode,
+                            explicitOverride: info.explicitOverride,
+                            activeTabPreferSplit: info.splitContext.activeTabPreferSplit,
+                            paneCount: info.splitContext.activeSplitPaneCount,
+                            resolvedAction: info.resolvedAction,
+                            cwd: info.directory,
+                        })
+                    },
+                    prepareLocalTab: async (directory, plannedAction) => {
+                        const localProfile = await this.terminalService.getDefaultLocalProfile()
+                        if (!localProfile) {
+                            const message = this.translate.instant('No local shell profile is available')
+                            this.logger.warn('No local shell profile available to open directory', {
+                                source: options.source,
+                                cwd: directory,
+                            })
+                            return { prepared: null, errorMessage: message }
+                        }
+                        if (plannedAction === 'split-right') {
+                            try {
+                                const splitParams = await this.buildLocalSplitTabParameters(localProfile, directory)
+                                if (!splitParams) {
+                                    const message = this.translate.instant('Could not prepare local terminal for {path}', { path: directory })
+                                    this.logger.warn('Could not build tab parameters for split local terminal', {
+                                        source: options.source,
+                                        cwd: directory,
+                                    })
+                                    return { prepared: null, errorMessage: message }
+                                }
+                                return { prepared: { profile: localProfile, splitParams } }
+                            } catch (error) {
+                                const detail = (error as Error).message
+                                this.logger.warn('Failed to prepare local split terminal', {
+                                    source: options.source,
+                                    cwd: directory,
+                                    error: detail,
+                                })
+                                return {
+                                    prepared: null,
+                                    errorMessage: detail || this.translate.instant('Failed to open local terminal'),
+                                }
+                            }
+                        }
+                        return { prepared: { profile: localProfile, splitParams: null } }
+                    },
+                    openInRightSplit: async (split, anchor, prepared) => {
+                        if (!prepared.splitParams) {
+                            return null
+                        }
+                        return this.openDirectoryInRightSplit(split, anchor, prepared.splitParams)
+                    },
+                    openInNewTab: async (directory, prepared) => {
+                        try {
+                            return await this.terminalService.openTab(prepared.profile, directory)
+                        } catch (error) {
+                            this.logger.warn('Failed to open local directory terminal in new tab', {
+                                source: options.source,
+                                cwd: directory,
+                                error: (error as Error).message,
+                            })
+                            return null
+                        }
+                    },
+                    onDirectoryOpened: (directory, tab) => {
+                        openedDirectories.push(directory)
+                        openedTabs.push(tab as TerminalTabComponent)
+                        this.recordVisit(directory)
+                    },
+                },
+            )
+
+            for (const item of batchResults) {
+                if (!item.tab && !failureMessage) {
+                    failureMessage = item.errorMessage ?? this.translate.instant(
+                        'Unable to open local terminal for {path}',
+                        { path: item.directory },
+                    )
+                }
             }
         }
 
@@ -299,12 +388,16 @@ export class LocalDirectoryOpenService {
                 : `${first.message}: ${first.input}`
             this.notifications.error(summary)
         }
+        if (failureMessage && !options.suppressErrorToast) {
+            this.notifications.error(failureMessage)
+        }
 
         return {
             openedDirectories,
             openedTabs,
             truncatedCount: resolved.truncatedCount,
             errors: resolved.errors,
+            failureMessage,
         }
     }
 
@@ -361,63 +454,36 @@ export class LocalDirectoryOpenService {
         return modalRef
     }
 
-    private async openResolvedDirectory (
+    private async buildLocalSplitTabParameters (
+        profile: PartialProfile<LocalProfile>,
         directory: string,
-        context: {
-            source: LocalDirectoryOpenSource
-            configuredMode: DirectoryOpenMode
-            overrideMode: DirectoryOpenOverride
-            splitContext: ActiveSplitContext
-            batchIndex: number
-        },
-    ): Promise<TerminalTabComponent | null> {
-        const { source, configuredMode, overrideMode, splitContext, batchIndex } = context
-        const resolvedAction = resolveDirectoryOpenAction({
-            configuredMode,
-            explicitOverride: overrideMode,
-            activeTabPreferSplit: splitContext.activeTabPreferSplit,
-            activeSplitPaneCount: splitContext.activeSplitPaneCount,
-            hasActiveSplitTab: splitContext.hasActiveSplitTab,
-            batchIndex,
+    ): Promise<NewTabParameters<BaseTabComponent> | null> {
+        const fullProfile = this.profilesService.getConfigProxyForProfile(profile)
+        const resolvedCwd = resolveGuestCWD(directory, fullProfile.options.fsBase)
+        return this.profilesService.newTabParametersForProfile({
+            ...fullProfile,
+            options: {
+                ...fullProfile.options,
+                cwd: resolvedCwd ?? undefined,
+            },
         })
+    }
 
-        const logPayload = {
-            source,
-            configuredMode,
-            explicitOverride: overrideMode,
-            activeTabPreferSplit: splitContext.activeTabPreferSplit,
-            paneCount: splitContext.activeSplitPaneCount,
-            resolvedAction,
-            cwd: directory,
-        }
-        this.logger.info('Opening local directory terminal', logPayload)
-
+    private async openDirectoryInRightSplit (
+        activeSplit: SplitTabComponent,
+        focusedTab: BaseTabComponent,
+        params: NewTabParameters<BaseTabComponent>,
+    ): Promise<TerminalTabComponent | null> {
+        const newTab = this.tabsService.create(params) as TerminalTabComponent
         try {
-            if (resolvedAction === 'split-right' && splitContext.activeSplit) {
-                const profile = await this.terminalService.getDefaultProfile()
-                const fullProfile = this.profilesService.getConfigProxyForProfile(profile)
-                const resolvedCwd = resolveGuestCWD(directory, fullProfile.options.fsBase)
-                const params = await this.profilesService.newTabParametersForProfile({
-                    ...fullProfile,
-                    options: {
-                        ...fullProfile.options,
-                        cwd: resolvedCwd ?? undefined,
-                    },
-                })
-                if (!params) {
-                    this.logger.warn('Could not build tab parameters for split local terminal', logPayload)
-                    return null
-                }
-                const newTab = this.tabsService.create(params) as TerminalTabComponent
-                await splitContext.activeSplit.addTab(newTab, splitContext.focusedTab, 'r')
-                splitContext.activeSplit.focus(newTab)
-                return newTab
-            }
-
-            return await this.terminalService.openTab(undefined, directory)
+            await activeSplit.addTab(newTab, focusedTab, 'r')
+            activeSplit.focus(newTab)
+            return newTab
         } catch (error) {
-            this.logger.warn('Failed to open local directory terminal', {
-                ...logPayload,
+            if (!newTab.parent) {
+                newTab.destroy()
+            }
+            this.logger.warn('Failed to attach right-split local terminal', {
                 error: (error as Error).message,
             })
             return null

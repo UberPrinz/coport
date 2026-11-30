@@ -13,13 +13,17 @@ import {
     LOCAL_DIRECTORY_STATE_IPC_OP,
     SMART_SPLIT_MAX_PANES,
     buildQuickOpenEntries,
+    createDirectoryOpenCoordinator,
     createLocalDirectoryStateClient,
+    extractOpenDirectoriesFromCLI,
     formatDisplayPath,
     isDirectPathQuery,
+    isSplitRightTargetStillValid,
     matchAndHighlightText,
     normalizeDirectoryOpenMode,
     normalizeLocalDirectoryPath,
     resolveDirectoryOpenAction,
+    selectLocalShellProfile,
     subscribeLocalDirectoryStateChanges,
 } from '../src/utils/localDirectoryQuickOpen.ts'
 import type { LocalDirectoryIpcRendererLike } from '../src/utils/localDirectoryQuickOpen.ts'
@@ -475,5 +479,251 @@ describe('localDirectoryQuickOpen', () => {
         assert.equal(client.isFavorite('/tmp/mem-fav-52'), false)
         assert.equal(client.toggleFavorite('/tmp/mem-fav-52'), true)
         assert.equal(client.isFavorite('/tmp/mem-fav-52'), true)
+    })
+
+    it('selects only local shell profiles even when global default is SSH, serial, or missing', () => {
+        const sshProfile = { id: 'ssh:prod', type: 'ssh', isBuiltin: false }
+        const serialProfile = { id: 'serial:usb0', type: 'serial', isBuiltin: false }
+        const builtinLocal = { id: 'local:zsh', type: 'local', isBuiltin: true }
+        const customLocal = { id: 'local:custom-fish', type: 'local', isBuiltin: false }
+        const mixed = [sshProfile, serialProfile, customLocal, builtinLocal]
+
+        // Default is SSH -> falls back to builtin local shell
+        assert.equal(selectLocalShellProfile(mixed, 'ssh:prod'), builtinLocal)
+        // Default is Serial -> falls back to builtin local shell
+        assert.equal(selectLocalShellProfile(mixed, 'serial:usb0'), builtinLocal)
+        // Default is custom local -> honors configured local shell
+        assert.equal(selectLocalShellProfile(mixed, 'local:custom-fish'), customLocal)
+        // Default is missing / unset -> falls back to builtin local shell
+        assert.equal(selectLocalShellProfile(mixed, undefined), builtinLocal)
+        assert.equal(selectLocalShellProfile(mixed, 'local:deleted'), builtinLocal)
+        // No builtin local profile -> falls back to first custom local profile
+        assert.equal(selectLocalShellProfile([sshProfile, serialProfile, customLocal], 'ssh:prod'), customLocal)
+        // No local profiles at all -> returns null
+        assert.equal(selectLocalShellProfile([sshProfile, serialProfile], 'ssh:prod'), null)
+    })
+
+    it('extracts CLI open directories defensively including trailing literal paths after -- without duplicates', () => {
+        // Already normalized by main-process parseArgs
+        assert.deepEqual(
+            extractOpenDirectoriesFromCLI({ _: ['open'], directory: ['-foo'] }, '/cwd'),
+            ['-foo'],
+        )
+        assert.deepEqual(
+            extractOpenDirectoriesFromCLI({ _: ['open'], directory: ['/a', '-foo', '/b'] }, '/cwd'),
+            ['/a', '-foo', '/b'],
+        )
+
+        // Synthetic / unmerged yargs tail in argv._ or argv['--']
+        assert.deepEqual(
+            extractOpenDirectoriesFromCLI({ _: ['open', '-foo'], directory: [] }, '/cwd'),
+            ['-foo'],
+        )
+        assert.deepEqual(
+            extractOpenDirectoriesFromCLI({ _: ['open', '-foo', '/b'], directory: ['/a'] }, '/cwd'),
+            ['/a', '-foo', '/b'],
+        )
+        assert.deepEqual(
+            extractOpenDirectoriesFromCLI({ _: ['open', '/a', '-foo'], directory: ['/a'] }, '/cwd'),
+            ['/a', '-foo'],
+        )
+        assert.deepEqual(
+            extractOpenDirectoriesFromCLI({ _: ['open'], directory: ['/a'], '--': ['-foo', '/b'] }, '/cwd'),
+            ['/a', '-foo', '/b'],
+        )
+
+        // Legacy single string & empty fallback to cwd
+        assert.deepEqual(
+            extractOpenDirectoriesFromCLI({ _: ['open'], directory: '/single/path' }, '/cwd'),
+            ['/single/path'],
+        )
+        assert.deepEqual(
+            extractOpenDirectoriesFromCLI({ _: ['open'], directory: [] }, '/cwd'),
+            ['/cwd'],
+        )
+    })
+
+    it('serializes concurrent smart-split opens so two requests on a 2-pane serial tab never exceed 3 panes', async () => {
+        interface FakeTab {
+            id: string
+            preferRightSplitForExternalShell: boolean
+        }
+        interface FakeSplit {
+            id: string
+            children: FakeTab[]
+            focused: FakeTab | null
+        }
+
+        const serialTab: FakeTab = { id: 'serial-1', preferRightSplitForExternalShell: true }
+        const existingLocal: FakeTab = { id: 'local-0', preferRightSplitForExternalShell: false }
+        const activeSplit: FakeSplit = {
+            id: 'split-1',
+            children: [serialTab, existingLocal],
+            focused: serialTab,
+        }
+        const topLevelTabs: FakeSplit[] = [activeSplit]
+        let activeTopTab: FakeSplit = activeSplit
+
+        const coordinator = createDirectoryOpenCoordinator()
+        const recordedVisits: string[] = []
+        const actionsTaken: { directory: string, action: string }[] = []
+
+        const makeExecutor = (delayMs: number) => ({
+            getConfiguredMode: () => 'smart' as const,
+            getActiveSplitContext: () => ({
+                activeSplit: activeTopTab,
+                focusedTab: activeTopTab.focused,
+                hasActiveSplitTab: activeTopTab.children.length > 0,
+                activeTabPreferSplit: Boolean(activeTopTab.focused?.preferRightSplitForExternalShell),
+                activeSplitPaneCount: activeTopTab.children.length,
+            }),
+            getCurrentTabs: () => topLevelTabs,
+            getActiveTab: () => activeTopTab,
+            getSplitChildren: (split: FakeSplit) => split.children,
+            prepareLocalTab: async (directory: string) => {
+                await new Promise(resolve => setTimeout(resolve, delayMs))
+                return { prepared: { directory } }
+            },
+            openInRightSplit: async (split: FakeSplit, _anchor: FakeTab, prepared: { directory: string }) => {
+                await new Promise(resolve => setTimeout(resolve, delayMs))
+                const created: FakeTab = { id: `split:${prepared.directory}`, preferRightSplitForExternalShell: false }
+                split.children.push(created)
+                // Even if focus remained on serialTab, paneCount is now 3 and must block a 4th pane.
+                return created
+            },
+            openInNewTab: async (directory: string) => {
+                const created: FakeTab = { id: `tab:${directory}`, preferRightSplitForExternalShell: false }
+                const nextSplit: FakeSplit = { id: `split:${directory}`, children: [created], focused: created }
+                topLevelTabs.push(nextSplit)
+                activeTopTab = nextSplit
+                return created
+            },
+            onDirectoryOpened: (directory: string, _tab: FakeTab, action: 'new-tab' | 'split-right') => {
+                recordedVisits.push(directory)
+                actionsTaken.push({ directory, action })
+            },
+        })
+
+        const [first, second] = await Promise.all([
+            coordinator.runBatch(['/tmp/dir-1'], 'default', makeExecutor(15)),
+            coordinator.runBatch(['/tmp/dir-2'], 'default', makeExecutor(5)),
+        ])
+
+        assert.equal(first[0].action, 'split-right')
+        assert.equal(second[0].action, 'new-tab')
+        assert.equal(activeSplit.children.length, 3)
+        assert.equal(topLevelTabs.length, 2)
+        assert.deepEqual(actionsTaken, [
+            { directory: '/tmp/dir-1', action: 'split-right' },
+            { directory: '/tmp/dir-2', action: 'new-tab' },
+        ])
+        assert.deepEqual(recordedVisits, ['/tmp/dir-1', '/tmp/dir-2'])
+    })
+
+    it('falls back to new-tab when split anchor closes mid-flight and skips recordVisit when no local profile exists', async () => {
+        interface FakeTab {
+            id: string
+            preferRightSplitForExternalShell: boolean
+        }
+        interface FakeSplit {
+            id: string
+            children: FakeTab[]
+            focused: FakeTab | null
+        }
+
+        const anchor: FakeTab = { id: 'serial-anchor', preferRightSplitForExternalShell: true }
+        const sibling: FakeTab = { id: 'other-pane', preferRightSplitForExternalShell: false }
+        const split: FakeSplit = { id: 'split-1', children: [anchor, sibling], focused: anchor }
+        const topLevelTabs: FakeSplit[] = [split]
+
+        const coordinator = createDirectoryOpenCoordinator()
+        let splitInsertAttempts = 0
+        const visits: string[] = []
+
+        const closedAnchorResult = await coordinator.runBatch(['/tmp/fallback-dir'], 'default', {
+            getConfiguredMode: () => 'smart',
+            getActiveSplitContext: () => ({
+                activeSplit: split,
+                focusedTab: split.focused,
+                hasActiveSplitTab: split.children.length > 0,
+                activeTabPreferSplit: Boolean(split.focused?.preferRightSplitForExternalShell),
+                activeSplitPaneCount: split.children.length,
+            }),
+            getCurrentTabs: () => topLevelTabs,
+            getActiveTab: () => split,
+            getSplitChildren: target => target.children,
+            prepareLocalTab: async (directory: string) => {
+                // Simulate user closing the serial anchor pane while profile resolution is awaiting.
+                split.children = [sibling]
+                split.focused = sibling
+                return { prepared: { directory } }
+            },
+            openInRightSplit: async () => {
+                splitInsertAttempts++
+                return { id: 'unexpected-split', preferRightSplitForExternalShell: false }
+            },
+            openInNewTab: async (directory: string) => ({
+                id: `new-tab:${directory}`,
+                preferRightSplitForExternalShell: false,
+            }),
+            onDirectoryOpened: (directory: string) => {
+                visits.push(directory)
+            },
+        })
+
+        assert.equal(splitInsertAttempts, 0)
+        assert.equal(closedAnchorResult[0].action, 'new-tab')
+        assert.equal(closedAnchorResult[0].tab?.id, 'new-tab:/tmp/fallback-dir')
+        assert.deepEqual(visits, ['/tmp/fallback-dir'])
+
+        // Direct validation check: closed split tab or >= 3 panes under smart mode must reject right-split
+        assert.equal(isSplitRightTargetStillValid({
+            configuredMode: 'smart',
+            explicitOverride: 'default',
+            targetSplit: split,
+            targetAnchor: sibling,
+            currentTabs: [],
+            activeTab: split,
+            currentSplitChildren: [sibling],
+        }), false)
+        assert.equal(isSplitRightTargetStillValid({
+            configuredMode: 'smart',
+            explicitOverride: 'default',
+            targetSplit: split,
+            targetAnchor: sibling,
+            currentTabs: [split],
+            activeTab: split,
+            currentSplitChildren: [
+                sibling,
+                { id: 'p2', preferRightSplitForExternalShell: false },
+                { id: 'p3', preferRightSplitForExternalShell: false },
+            ],
+        }), false)
+
+        // When no local profile exists, prepared is null and onDirectoryOpened / recordVisit is never invoked.
+        const noProfileVisits: string[] = []
+        const noProfileResult = await coordinator.runBatch(['/tmp/no-local'], 'default', {
+            getConfiguredMode: () => 'smart',
+            getActiveSplitContext: () => ({
+                activeSplit: split,
+                focusedTab: sibling,
+                hasActiveSplitTab: true,
+                activeTabPreferSplit: false,
+                activeSplitPaneCount: 1,
+            }),
+            getCurrentTabs: () => [split],
+            getActiveTab: () => split,
+            getSplitChildren: target => target.children,
+            prepareLocalTab: async () => ({ prepared: null, errorMessage: 'No local shell profile is available' }),
+            openInRightSplit: async () => null,
+            openInNewTab: async () => null,
+            onDirectoryOpened: directory => {
+                noProfileVisits.push(directory)
+            },
+        })
+
+        assert.equal(noProfileResult[0].tab, null)
+        assert.equal(noProfileResult[0].errorMessage, 'No local shell profile is available')
+        assert.deepEqual(noProfileVisits, [])
     })
 })

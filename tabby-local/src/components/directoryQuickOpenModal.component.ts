@@ -365,7 +365,7 @@ export class DirectoryQuickOpenModalComponent implements OnInit, AfterViewInit, 
                 const err = outcome.errors[0]
                 this.errorMessage = `${err.message}: ${err.input}`
             } else {
-                this.errorMessage = this.translate.instant('Unable to open folder: {path}', { path: rawPath })
+                this.errorMessage = outcome.failureMessage ?? this.translate.instant('Unable to open folder: {path}', { path: rawPath })
             }
             this.cdr.detectChanges()
             this.focusInput()
@@ -398,7 +398,7 @@ export class DirectoryQuickOpenModalComponent implements OnInit, AfterViewInit, 
                 const err = outcome.errors[0]
                 this.errorMessage = `${err.message}: ${entry.displayPath}`
             } else {
-                this.errorMessage = this.translate.instant('Unable to open folder: {path}', { path: entry.displayPath })
+                this.errorMessage = outcome.failureMessage ?? this.translate.instant('Unable to open folder: {path}', { path: entry.displayPath })
             }
             this.cdr.detectChanges()
             this.focusInput()

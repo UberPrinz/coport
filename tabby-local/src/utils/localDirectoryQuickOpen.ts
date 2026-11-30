@@ -19,6 +19,74 @@ export interface ResolveDirectoryOpenActionInput {
     batchIndex?: number
 }
 
+export interface LocalShellProfileLike {
+    id?: string
+    type?: string
+    isBuiltin?: boolean
+}
+
+export interface OpenCLIArgvLike {
+    _?: unknown[]
+    directory?: unknown
+    '--'?: unknown
+}
+
+export interface SplitRightTargetValidationInput<TSplit, TTab> {
+    configuredMode: DirectoryOpenMode
+    explicitOverride: DirectoryOpenOverride
+    targetSplit: TSplit | null
+    targetAnchor: TTab | null
+    currentTabs: readonly unknown[]
+    activeTab: unknown
+    currentSplitChildren: readonly TTab[]
+}
+
+export interface SerializedDirectoryOpenContext<TSplit, TTab> {
+    activeSplit: TSplit | null
+    focusedTab: TTab | null
+    hasActiveSplitTab: boolean
+    activeTabPreferSplit: boolean
+    activeSplitPaneCount: number
+}
+
+export interface SerializedDirectoryOpenItemResult<TTab> {
+    directory: string
+    action: DirectoryOpenAction
+    tab: TTab | null
+    errorMessage?: string
+}
+
+export interface SerializedDirectoryOpenExecutor<TSplit, TTab, TPrepared> {
+    getConfiguredMode: () => DirectoryOpenMode
+    getActiveSplitContext: () => SerializedDirectoryOpenContext<TSplit, TTab>
+    getCurrentTabs: () => readonly unknown[]
+    getActiveTab: () => unknown
+    getSplitChildren: (split: TSplit) => readonly TTab[]
+    prepareLocalTab: (
+        directory: string,
+        plannedAction: DirectoryOpenAction,
+    ) => Promise<{ prepared: TPrepared | null, errorMessage?: string }>
+    openInRightSplit: (split: TSplit, anchor: TTab, prepared: TPrepared) => Promise<TTab | null>
+    openInNewTab: (directory: string, prepared: TPrepared) => Promise<TTab | null>
+    onDirectoryOpened?: (directory: string, tab: TTab, action: DirectoryOpenAction) => void
+    onActionResolved?: (info: {
+        directory: string
+        configuredMode: DirectoryOpenMode
+        explicitOverride: DirectoryOpenOverride
+        splitContext: SerializedDirectoryOpenContext<TSplit, TTab>
+        resolvedAction: DirectoryOpenAction
+        batchIndex: number
+    }) => void
+}
+
+export interface DirectoryOpenCoordinator {
+    runBatch: <TSplit, TTab, TPrepared>(
+        directories: readonly string[],
+        overrideMode: DirectoryOpenOverride,
+        executor: SerializedDirectoryOpenExecutor<TSplit, TTab, TPrepared>,
+    ) => Promise<SerializedDirectoryOpenItemResult<TTab>[]>
+}
+
 export interface TextHighlightSegment {
     text: string
     highlighted: boolean
@@ -148,6 +216,184 @@ export function resolveDirectoryOpenAction (input: ResolveDirectoryOpenActionInp
         return canSplit ? 'split-right' : 'new-tab'
     }
     return baseAction
+}
+
+export function selectLocalShellProfile<T extends LocalShellProfileLike> (
+    profiles: readonly T[],
+    configuredProfileId: string | null | undefined,
+): T | null {
+    const localProfiles = profiles.filter(profile => profile.type === 'local')
+    if (localProfiles.length === 0) {
+        return null
+    }
+    if (configuredProfileId) {
+        const configured = localProfiles.find(profile => profile.id === configuredProfileId)
+        if (configured) {
+            return configured
+        }
+    }
+    const builtin = localProfiles.find(profile => Boolean(profile.isBuiltin))
+    if (builtin) {
+        return builtin
+    }
+    return localProfiles[0]
+}
+
+export function extractOpenDirectoriesFromCLI (
+    argv: OpenCLIArgvLike,
+    cwd: string,
+): string[] {
+    const result: string[] = []
+    const seenFromDirectory = new Set<string>()
+    const pushExtra = (value: unknown): void => {
+        if (typeof value !== 'string' || value.length === 0) {
+            return
+        }
+        if (!seenFromDirectory.has(value)) {
+            seenFromDirectory.add(value)
+            result.push(value)
+        }
+    }
+
+    if (Array.isArray(argv.directory)) {
+        for (const item of argv.directory) {
+            if (typeof item === 'string' && item.length > 0) {
+                result.push(item)
+                seenFromDirectory.add(item)
+            }
+        }
+    } else if (typeof argv.directory === 'string' && argv.directory.length > 0) {
+        result.push(argv.directory)
+        seenFromDirectory.add(argv.directory)
+    }
+
+    if (Array.isArray(argv._) && argv._.length > 1) {
+        for (let i = 1; i < argv._.length; i++) {
+            pushExtra(argv._[i])
+        }
+    }
+
+    if (Array.isArray(argv['--'])) {
+        for (const item of argv['--']) {
+            pushExtra(item)
+        }
+    }
+
+    return result.length > 0 ? result : [cwd]
+}
+
+export function isSplitRightTargetStillValid<TSplit, TTab> (
+    input: SplitRightTargetValidationInput<TSplit, TTab>,
+): boolean {
+    if (input.targetSplit === null || input.targetAnchor === null) {
+        return false
+    }
+    if (input.activeTab !== input.targetSplit) {
+        return false
+    }
+    if (!input.currentTabs.includes(input.targetSplit)) {
+        return false
+    }
+    if (!input.currentSplitChildren.includes(input.targetAnchor)) {
+        return false
+    }
+    if (input.configuredMode === 'smart' && input.explicitOverride === 'default') {
+        if (input.currentSplitChildren.length >= SMART_SPLIT_MAX_PANES) {
+            return false
+        }
+    }
+    return true
+}
+
+export function createDirectoryOpenCoordinator (): DirectoryOpenCoordinator {
+    let queue: Promise<void> = Promise.resolve()
+
+    const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+        const next = queue.then(task, task)
+        queue = next.then(() => undefined, () => undefined)
+        return next
+    }
+
+    return {
+        runBatch: <TSplit, TTab, TPrepared>(
+            directories: readonly string[],
+            overrideMode: DirectoryOpenOverride,
+            executor: SerializedDirectoryOpenExecutor<TSplit, TTab, TPrepared>,
+        ): Promise<SerializedDirectoryOpenItemResult<TTab>[]> => enqueue(async () => {
+            const results: SerializedDirectoryOpenItemResult<TTab>[] = []
+            const configuredMode = executor.getConfiguredMode()
+
+            for (let i = 0; i < directories.length; i++) {
+                const directory = directories[i]
+                const splitContext = executor.getActiveSplitContext()
+                const plannedAction = resolveDirectoryOpenAction({
+                    configuredMode,
+                    explicitOverride: overrideMode,
+                    activeTabPreferSplit: splitContext.activeTabPreferSplit,
+                    activeSplitPaneCount: splitContext.activeSplitPaneCount,
+                    hasActiveSplitTab: splitContext.hasActiveSplitTab,
+                    batchIndex: i,
+                })
+
+                executor.onActionResolved?.({
+                    directory,
+                    configuredMode,
+                    explicitOverride: overrideMode,
+                    splitContext,
+                    resolvedAction: plannedAction,
+                    batchIndex: i,
+                })
+
+                const { prepared, errorMessage } = await executor.prepareLocalTab(directory, plannedAction)
+                if (prepared === null) {
+                    results.push({
+                        directory,
+                        action: plannedAction,
+                        tab: null,
+                        errorMessage,
+                    })
+                    continue
+                }
+
+                let finalAction: DirectoryOpenAction = plannedAction
+                let openedTab: TTab | null = null
+
+                if (plannedAction === 'split-right' && splitContext.activeSplit !== null && splitContext.focusedTab !== null) {
+                    const targetSplit = splitContext.activeSplit
+                    const targetAnchor = splitContext.focusedTab
+                    const stillValid = isSplitRightTargetStillValid({
+                        configuredMode,
+                        explicitOverride: overrideMode,
+                        targetSplit,
+                        targetAnchor,
+                        currentTabs: executor.getCurrentTabs(),
+                        activeTab: executor.getActiveTab(),
+                        currentSplitChildren: executor.getSplitChildren(targetSplit),
+                    })
+                    if (stillValid) {
+                        openedTab = await executor.openInRightSplit(targetSplit, targetAnchor, prepared)
+                    } else {
+                        finalAction = 'new-tab'
+                        openedTab = await executor.openInNewTab(directory, prepared)
+                    }
+                } else {
+                    finalAction = 'new-tab'
+                    openedTab = await executor.openInNewTab(directory, prepared)
+                }
+
+                if (openedTab !== null) {
+                    executor.onDirectoryOpened?.(directory, openedTab, finalAction)
+                }
+                results.push({
+                    directory,
+                    action: finalAction,
+                    tab: openedTab,
+                })
+            }
+
+            return results
+        }),
+    }
 }
 
 export function normalizeLocalDirectoryPath (rawPath: string): string {

@@ -4,7 +4,7 @@ import { Injectable } from '@angular/core'
 import { CLIHandler, CLIEvent, AppService, ConfigService, HostWindowService, ProfilesService, NotificationsService, PlatformService, TranslateService } from 'tabby-core'
 import { TerminalService } from './services/terminal.service'
 import { LocalDirectoryOpenService } from './services/localDirectoryOpen.service'
-import { DirectoryOpenOverride } from './utils/localDirectoryQuickOpen'
+import { DirectoryOpenOverride, extractOpenDirectoriesFromCLI } from './utils/localDirectoryQuickOpen'
 
 @Injectable()
 export class TerminalCLIHandler extends CLIHandler {
@@ -36,12 +36,7 @@ export class TerminalCLIHandler extends CLIHandler {
     }
 
     private async handleOpenDirectories (event: CLIEvent) {
-        const parsedDirectories = Array.isArray(event.argv.directory)
-            ? event.argv.directory.filter((item): item is string => typeof item === 'string')
-            : typeof event.argv.directory === 'string'
-                ? [event.argv.directory]
-                : []
-        const directories = parsedDirectories.length > 0 ? parsedDirectories : [event.cwd]
+        const directories = extractOpenDirectoriesFromCLI(event.argv, event.cwd)
         const newTab = Boolean(event.argv.newTab ?? event.argv['new-tab'])
         const split = Boolean(event.argv.split)
         const overrideMode: DirectoryOpenOverride = newTab ? 'new-tab' : split ? 'split-right' : 'default'

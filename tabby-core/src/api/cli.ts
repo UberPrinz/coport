@@ -6,6 +6,7 @@ export interface CLIEvent {
         split?: boolean,
         newTab?: boolean,
         'new-tab'?: boolean,
+        '--'?: string[],
         command?: string[],
         profileName?: string,
         text?: string,
