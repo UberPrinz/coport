@@ -1,9 +1,41 @@
-import { accessSync, constants, statSync } from 'node:fs'
+import { constants, promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, resolve } from 'node:path'
+import { dirname, isAbsolute, resolve, sep } from 'node:path'
 
 export const MAX_BATCH_OPEN_DIRECTORIES = 5
 export const OPEN_FILE_BATCH_MS = 40
+
+interface OpenWindow {
+    readonly isClosing: boolean
+    isDestroyed: () => boolean
+    waitForReadyOrClosing: () => Promise<unknown>
+}
+
+export function acceptsExternalOpen (window: OpenWindow): boolean {
+    return !window.isClosing && !window.isDestroyed()
+}
+
+export async function deliverToOpenWindow<W extends OpenWindow, T> (
+    select: () => W,
+    deliver: (window: W) => T | undefined | Promise<T | undefined>,
+): Promise<T> {
+    while (true) {
+        const window = select()
+        await window.waitForReadyOrClosing()
+        if (acceptsExternalOpen(window)) {
+            try {
+                const result = await deliver(window)
+                if (result !== undefined) {
+                    return result
+                }
+            } catch (error) {
+                if (acceptsExternalOpen(window)) {
+                    throw error
+                }
+            }
+        }
+    }
+}
 
 interface ResolvePathsRequest {
     paths: string[]
@@ -31,59 +63,64 @@ const pathErrorMessages: Record<ResolvePathError['reason'], string> = {
     permission_denied: 'Directory is not accessible',
 }
 
-export function resolveLocalDirectoryPaths ({
+export async function resolveLocalDirectoryPaths ({
     paths, cwd = homedir(), allowFileParent, maxCount = MAX_BATCH_OPEN_DIRECTORIES,
-}: ResolvePathsRequest, onFsError?: (path: string, errorCode?: string) => void): ResolvePathsResult {
-    const unique = new Set<string>()
-    const errors: ResolvePathError[] = []
+}: ResolvePathsRequest, onFsError?: (path: string, errorCode?: string) => void): Promise<ResolvePathsResult> {
     const limit = Number.isFinite(maxCount) ? Math.min(MAX_BATCH_OPEN_DIRECTORIES, Math.max(1, Math.floor(maxCount))) : MAX_BATCH_OPEN_DIRECTORIES
-    const addError = (input: string, reason: ResolvePathError['reason']) => {
-        errors.push({ input, reason, message: pathErrorMessages[reason] })
-    }
-
-    for (const input of paths) {
+    const inputs = [...new Set(paths)]
+    const results: (string | ResolvePathError)[] = new Array(inputs.length)
+    const resolveInput = async (input: string): Promise<string | ResolvePathError> => {
+        const error = (reason: ResolvePathError['reason']): ResolvePathError => ({ input, reason, message: pathErrorMessages[reason] })
         if (input === '') {
-            addError(input, 'empty')
-            continue
+            return error('empty')
         }
 
-        let directory = resolve(cwd, input)
-        if (input === '~' || input.startsWith('~/')) {
-            directory = resolve(homedir(), '.' + input.slice(1))
-        }
+        const expanded = input === '~' || input.startsWith('~/') ? homedir() + input.slice(1) : input
+        const base = isAbsolute(cwd) ? cwd : process.cwd() + sep + cwd
+        const raw = isAbsolute(expanded) ? expanded : base + sep + expanded
+        // A symlink can change what the following '..' means. Let the filesystem traverse it.
+        const hasParent = (sep === '\\' ? raw.split(/[\\/]/) : raw.split('/')).includes('..')
+        let directory = hasParent ? raw : resolve(cwd, expanded)
         try {
-            const stat = statSync(directory)
-            if (!stat.isDirectory()) {
-                if (!allowFileParent || !stat.isFile()) {
-                    addError(input, 'not_directory')
-                    continue
-                }
+            const stat = await fs.stat(directory)
+            if (!stat.isDirectory() && (!allowFileParent || !stat.isFile())) {
+                return error('not_directory')
+            }
+            if (hasParent) {
+                directory = await fs.realpath(directory)
+            }
+            if (stat.isFile()) {
                 directory = dirname(directory)
             }
-            accessSync(directory, constants.R_OK | constants.X_OK)
-            unique.add(directory)
-        } catch (error) {
-            const code = (error as { code?: string }).code
+            await fs.access(directory, constants.R_OK | constants.X_OK)
+            return directory
+        } catch (failure) {
+            const code = (failure as { code?: string }).code
             onFsError?.(directory, code)
             switch (code) {
                 case 'EACCES':
                 case 'EPERM':
-                    addError(input, 'permission_denied')
-                    break
+                    return error('permission_denied')
                 case 'ENOTDIR':
-                    addError(input, 'not_directory')
-                    break
+                    return error('not_directory')
                 default:
-                    addError(input, 'not_found')
-                    break
+                    return error('not_found')
             }
         }
     }
+    let next = 0
+    await Promise.all(Array.from({ length: Math.min(8, inputs.length) }, async () => {
+        while (next < inputs.length) {
+            const index = next++
+            results[index] = await resolveInput(inputs[index])
+        }
+    }))
 
+    const directories = [...new Set(results.filter((result): result is string => typeof result === 'string'))]
     return {
-        directories: [...unique].slice(0, limit),
-        truncatedCount: Math.max(0, unique.size - limit),
-        errors,
+        directories: directories.slice(0, limit),
+        truncatedCount: Math.max(0, directories.length - limit),
+        errors: results.filter((result): result is ResolvePathError => typeof result !== 'string'),
     }
 }
 

@@ -59,6 +59,10 @@ export class ElectronPlatformService extends PlatformService {
             this.zone.run(() => this.displayMetricsChanged.next())
         })
 
+        electron.ipcRenderer.on('coport-shell-integration:changed', () => {
+            this.zone.run(() => this.shellIntegrationChanged.next())
+        })
+
         electron.nativeTheme.on('updated', () => {
             this.zone.run(() => this.themeChanged.next(this.getTheme()))
         })

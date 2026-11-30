@@ -12,16 +12,14 @@ import { Window, WindowOptions } from './window'
 import { pluginManager } from './pluginManager'
 import { PTYManager } from './pty'
 import { logMainError } from './errors'
-import { resolveLocalDirectoryPaths } from './coport/openPathQueue'
+import { acceptsExternalOpen, deliverToOpenWindow } from './coport/openPathQueue'
 
 type ExternalOpenSource = 'open-file' | 'second-instance'
-type ExternalOpenState = 'cold' | 'background' | 'warm'
 
 export class Application {
     private tray?: Tray
     private ptyManager = new PTYManager()
     private windows: Window[] = []
-    private pendingWindow?: Promise<Window>
     private cachedPlasmaVersion?: [number, number] | null
     private globalHotkey$ = new Subject<void>()
     private quitRequested = false
@@ -41,6 +39,18 @@ export class Application {
         ipcMain.handle('app:save-config', async (event, config) => {
             await saveConfig(config)
             this.broadcastExcept('host:config-change', event.sender, config)
+        })
+
+        ipcMain.on('coport-shell-integration:notify-changed', event => {
+            const sender = this.windows.find(window => !window.isDestroyed() && window.webContents === event.sender)
+            if (!sender || event.senderFrame !== sender.webContents.mainFrame) {
+                return
+            }
+            for (const window of this.windows) {
+                if (!window.isDestroyed()) {
+                    window.send('coport-shell-integration:changed')
+                }
+            }
         })
 
         ipcMain.on('app:register-global-hotkey', (_event, specs) => {
@@ -124,7 +134,7 @@ export class Application {
         screen.on('display-removed', () => this.broadcast('host:displays-changed'))
     }
 
-    async newWindow (options?: WindowOptions): Promise<Window> {
+    private createWindow (options?: WindowOptions): Window {
         const window = new Window(this, this.configStore, options)
         this.windows.push(window)
         if (this.windows.length === 1) {
@@ -147,30 +157,23 @@ export class Application {
         if (process.platform === 'darwin') {
             this.setupMenu()
         }
+        return window
+    }
+
+    async newWindow (options?: WindowOptions): Promise<Window> {
+        const window = this.createWindow(options)
         await window.ready
         return window
     }
 
-    async ensureWindowReady (options?: WindowOptions): Promise<Window> {
-        const target = this.windows.find(window => !window.isDestroyed() && window.isFocused()) ??
-            [...this.windows].reverse().find(window => !window.isDestroyed())
-        if (!target) {
-            this.pendingWindow ??= this.newWindow(options)
-        }
+    private selectOpenWindow (options?: WindowOptions): Window {
+        const live = this.windows.filter(acceptsExternalOpen)
+        // Register a newly created window synchronously so concurrent callers can share it.
+        return live.find(window => window.isFocused()) ?? live.at(-1) ?? this.createWindow(options)
+    }
 
-        const creating = this.pendingWindow
-        try {
-            const window = creating ? await creating : target!
-            await window.ready
-            if (window.isDestroyed()) {
-                throw new Error('Window closed before the renderer was ready')
-            }
-            return window
-        } finally {
-            if (this.pendingWindow === creating) {
-                this.pendingWindow = undefined
-            }
-        }
+    ensureWindowReady (options?: WindowOptions): Promise<Window> {
+        return deliverToOpenWindow(() => this.selectOpenWindow(options), window => window)
     }
 
     onGlobalHotkey (): void {
@@ -313,29 +316,29 @@ export class Application {
     }
 
     async handleSecondInstance (argv: string[], cwd: string, source: ExternalOpenSource = 'second-instance'): Promise<void> {
-        const windowCreated = !this.hasWindows()
-        const window = await this.ensureWindowReady()
-        this.passExternalCliArguments(window, argv, cwd, source, windowCreated ? 'background' : 'warm', windowCreated, true)
-        await window.present()
+        await this.dispatchCliArguments(argv, cwd, true, source)
     }
 
-    passExternalCliArguments (
-        window: Window,
+    async dispatchCliArguments (
         argv: string[],
         cwd: string,
-        source: ExternalOpenSource,
-        appState: ExternalOpenState,
-        windowCreated: boolean,
         secondInstance: boolean,
-    ): void {
-        const parsed = window.passCliArguments(argv, cwd, secondInstance)
-        const paths: string[] = parsed?._?.[0] === 'open' && parsed.directory !== undefined ? [parsed.directory].flat() : []
-        const { directories, truncatedCount, errors } = resolveLocalDirectoryPaths({ paths, cwd, allowFileParent: true })
-        const context = { source, appState, windowCreated, rawCount: paths.length, resolvedCount: directories.length, truncatedCount }
-        if (truncatedCount || errors.length) {
-            console.warn('coport: external open dispatched', { ...context, errors: errors.map(error => error.reason) })
-        } else {
-            console.info('coport: external open dispatched', context)
+        source?: ExternalOpenSource,
+        options?: WindowOptions,
+    ): Promise<void> {
+        const { parsed } = await deliverToOpenWindow(() => this.selectOpenWindow(options), async window => {
+            if (source) {
+                await window.present()
+            }
+            const delivery = await window.tryPassCliArguments(argv, cwd, secondInstance)
+            if (delivery && !source) {
+                window.focus()
+            }
+            return delivery
+        })
+        if (source) {
+            const paths: string[] = parsed?._?.[0] === 'open' && parsed.directory !== undefined ? [parsed.directory].flat() : []
+            console.info('coport: external open dispatched', { source, rawCount: paths.length })
         }
     }
 

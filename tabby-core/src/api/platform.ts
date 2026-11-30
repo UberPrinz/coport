@@ -211,10 +211,12 @@ export abstract class PlatformService {
     get fileTransferStarted$ (): Observable<FileTransfer> { return this.fileTransferStarted }
     get displayMetricsChanged$ (): Observable<void> { return this.displayMetricsChanged }
     get themeChanged$ (): Observable<PlatformTheme> { return this.themeChanged }
+    get shellIntegrationChanged$ (): Observable<void> { return this.shellIntegrationChanged }
 
     protected fileTransferStarted = new Subject<FileTransfer>()
     protected displayMetricsChanged = new Subject<void>()
     protected themeChanged = new Subject<PlatformTheme>()
+    protected shellIntegrationChanged = new Subject<void>()
 
     abstract readClipboard (): string
     abstract setClipboard (content: ClipboardContent): void

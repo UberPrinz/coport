@@ -110,12 +110,19 @@ if (argv.d) {
 
 const pendingOpenPaths = createPendingOpenPaths()
 let initialCliDispatched = false
+let finishStartup: (() => void) | undefined = undefined
+const startupComplete = new Promise<void>(done => { finishStartup = done })
 
 const openFiles = createOpenFileBatcher(paths => {
     if (!initialCliDispatched) {
         pendingOpenPaths.append(paths)
     } else if (!quitting) {
-        void application.handleSecondInstance(createOpenDirectoryArgv(paths), process.cwd(), 'open-file')
+        void startupComplete.then(() => {
+            if (!quitting) {
+                return application.handleSecondInstance(createOpenDirectoryArgv(paths), process.cwd(), 'open-file')
+            }
+            return undefined
+        })
             .catch(error => logMainError('Could not open files', error))
     }
 })
@@ -152,22 +159,18 @@ async function start (): Promise<void> {
             return
         }
 
-        const window = await application.ensureWindowReady({ hidden: argv.hidden })
+        const options = { hidden: argv.hidden }
+        await application.ensureWindowReady(options)
         await openFiles.whenIdle()
         const { initialPaths, followUpPaths } = pendingOpenPaths.take(!!argv._.length || process.argv.some(isTabbyURL))
         initialCliDispatched = true
         if (initialPaths.length) {
-            application.passExternalCliArguments(window, createOpenDirectoryArgv(initialPaths), cwd, 'open-file', 'cold', true, false)
+            await application.dispatchCliArguments(createOpenDirectoryArgv(initialPaths), cwd, false, 'open-file', options)
         } else {
-            window.passCliArguments(process.argv, cwd, false)
+            await application.dispatchCliArguments(process.argv, cwd, false, undefined, options)
         }
         if (followUpPaths.length) {
-            application.passExternalCliArguments(window, createOpenDirectoryArgv(followUpPaths), cwd, 'open-file', 'cold', true, true)
-        }
-        if (initialPaths.length || followUpPaths.length) {
-            await window.present()
-        } else {
-            window.focus()
+            await application.dispatchCliArguments(createOpenDirectoryArgv(followUpPaths), cwd, true, 'open-file', options)
         }
     } catch (err) {
         await mcp?.stop()
@@ -179,10 +182,8 @@ async function start (): Promise<void> {
     }
 }
 
-const startupComplete = new Promise<void>(done => {
-    app.once('ready', () => {
-        void start().finally(done)
-    })
+app.once('ready', () => {
+    void start().finally(finishStartup)
 })
 
 app.on('open-file', (event, filePath) => {

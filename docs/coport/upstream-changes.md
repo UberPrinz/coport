@@ -5,15 +5,15 @@
 | 上游文件 | Coport 改动 |
 |---|---|
 | `app/lib/index.ts` | 注册主进程串口、ADB 与文件面板状态 IPC、MCP host 及安全退出流程，处理后台启动和隔离数据目录，避免隔离启动改写宿主协议注册；合并 Finder 路径并在首窗或后台唤醒后投递目录命令 |
-| `app/lib/app.ts`、`app/lib/window.ts` | 菜单、托盘和窗口使用打包后的名称。移除主进程自动更新器；外部命令串行建窗并等待渲染器就绪 |
-| `app/lib/cli.ts`、`app/lib/urlHandler.ts`、`app/lib/yargs.d.ts` | 支持多目录 `open` 与 `--split` / `--new-tab`，保留旧目录 URL 并支持重复参数 |
-| `app/lib/coport/openPathQueue.ts`、`app/lib/coport/localDirectoryService.ts`、`app/lib/coport/localDirectoryIpc.ts` | 路径校验、外部路径批处理、Downloads 单层限并发扫描及主窗口 IPC |
+| `app/lib/app.ts`、`app/lib/window.ts`、`tabby-electron/src/services/hostApp.service.ts` | 菜单、托盘和窗口使用打包后的名称。移除主进程自动更新器。目录投递等待渲染器就绪和处理回执，跳过关窗中的窗口并在投递中断时重选。主窗口主 frame 可触发 Shell 集成变更广播 |
+| `app/lib/cli.ts`、`app/lib/urlHandler.ts`、`app/lib/yargs.d.ts` | 支持多目录 `open` 与 `--split` / `--new-tab`，保留 `--` 之后的字面路径和旧目录 URL |
+| `app/lib/coport/openPathQueue.ts`、`app/lib/coport/localDirectoryService.ts`、`app/lib/coport/localDirectoryIpc.ts` | 外部路径批处理、目录解析与 Downloads 扫描均采用有界并发。含 `..` 的路径保留文件系统遍历语义。IPC 校验主窗口和主 frame |
 | `app/lib/sentry.ts` | 保留构建和 preload 入口，移除 Sentry 初始化 |
 | `app/package.json` | 为 Electron 声明产品名，加入 headless、serialize 与锁定的 MCP SDK 1.29.0 |
 | `app/yarn.lock` | Yarn 生成的 headless、serialize、MCP SDK 及其传递依赖锁项 |
 | `app/webpack.config.main.mjs` | 从 app 包解析 serialport 和 MCP SDK，外部加载 FIONREAD、getpeereid 与 socket EOF 探测共用的 Node-API 模块 |
 | `build/mac/icon.icns`、`electron-builder.yml` | 更换为 Coport 图标、产品名、bundle ID 与 macOS 产物名称。将 Node-API 模块从 asar 解包，将 Swift shim 放在 Contents/MacOS。ad-hoc 模式关闭 hardened runtime，移除 ElectronTeamID；将 Coport 注册为 `public.folder` 的候选查看器 |
-| `package.json` | 在 macOS 构建时编译 Coport 的原生组件，并提供 `coport:install` 本机安装入口 |
+| `package.json` | 在 macOS 构建时编译 Coport 的原生组件，提供 `coport:install` 本机安装入口，并声明跨平台 workflow 验证依赖 |
 | `.github/workflows/build.yml`、`.github/workflows/docs.yml`、`.github/workflows/release.yml` | 将 CI 收敛为 Lint 与 macOS arm64 ad-hoc 签名构建，接入白名单与 Coport 单测，在 `v*` tag 时发布 GitHub Release；停用上游自动文档部署与旧版空草稿发布 |
 | `tabby-core/src/api/hostWindow.ts`、`tabby-core/src/api/cli.ts`、`tabby-core/src/components/baseTab.component.ts`、`tabby-core/src/services/app.service.ts`、`tabby-electron/src/services/hostWindow.service.ts` | 窗口拒绝关闭时通知主进程取消退出请求，保留活动串口；扩展 CLI 多目录与分屏标志类型、`BaseTabComponent.preferRightSplitForExternalShell` 智能分屏接口及 `AppService.tabBarFilesDropped$` 标签栏文件拖放事件 |
 | `tabby-core/src/api/selector.ts`、`tabby-core/src/services/profiles.service.ts`、`tabby-core/src/components/selectorModal.component.ts` | 在快速连接及过滤结果中保留同一适配器的驱动顺序 |
@@ -28,10 +28,10 @@
 | `tabby-core/src/api/profileProvider.ts`、`tabby-core/src/api/platform.ts` | 设备选择取消时返回空标签参数。ADB/SSH 分阶段下载与上传在远端提交前保持处理中并在不可逆提交期锁定取消语义，为下载接口增加打开前/提交前会话有效性守卫、可选目标权限保留标志与 `number \| undefined` 权限语义，排队中的 `FileUpload`（含 0 字节文件）在 `close()` 提交前保持未完成，拖拽扫描推迟注册传输并在中途失败或拒绝接收时取消已创建传输；公开可选的拖放路径提取方法 |
 | `tabby-ssh/src/components/sftpPanel.component.ts`、`tabby-ssh/src/components/sftpPanel.component.pug`、`tabby-ssh/src/components/sftpPanel.component.scss`、`tabby-ssh/src/components/sftpDeleteModal.component.ts`、`tabby-ssh/src/session/ssh.ts`、`tabby-ssh/src/session/sftp.ts`、`tabby-ssh/src/session/sftpUpload.ts`、`tabby-ssh/src/index.ts`、`tabby-ssh/src/sftpContextMenu.ts`、`tabby-ssh/src/api/fileBackend.ts` | 文件面板、目录处理与删除复用 `FileBackend`，保留原 SSH/SFTP 会话和标签入口；监听 SFTP 通道关闭失效缓存并支持重试重建；SSH `resolvePath` 优先通过父目录 `readdir` 不跟随符号链接确认目录类型，仅在父目录返回权限拒绝（`0111` 仅搜索目录）时降级 `stat` + 二次 `readlink` 夹逼复核；SSH 上传在 `handle.close()` 后复核取消态并在不可逆提交前锁定取消；SSH 下载启用原子落盘、已有目标原权限严格保留与显式 `0000`/`undefined` 权限区分，目录上传跳过已提前取消的单个排队文件；增强状态保值、无硬编码上限与规范路径复读父目录回退、重试、收藏/历史、直接敲字模糊过滤与键盘钻取 |
 | `tabby-ssh/src/utils/filePanelState.ts`、`tabby-ssh/src/utils/filePanelFilter.ts`、`tabby-ssh/src/utils/filePanelFallback.ts`、`tabby-ssh/test/filePanelNavigation.test.ts` | 文件面板状态保值、模糊过滤与逐级回退的零 DOM 纯逻辑模块与 L0 单测 |
-| `tabby-electron/src/services/shellIntegration.service.ts`、`tabby-electron/src/utils/coportWorkflows.ts`、`scripts/coport/install-macos.mjs` | 依据实际安装路径生成、刷新并卸载两项 Finder 快速操作，安装脚本支持跳过；隔离实例仅管理夹具或配置目录中的快速操作 |
+| `tabby-electron/src/services/shellIntegration.service.ts`、`tabby-electron/src/utils/coportWorkflows.ts`、`scripts/coport/install-macos.mjs` | 依据实际安装路径生成、刷新并卸载两项 Finder 快速操作，安装脚本支持跳过。隔离实例仅管理自己的快速操作。按两项工作流的完整性判断状态，每次装卸尝试后刷新多窗口状态 |
 | `tabby-local/src/buttonProvider.ts`、`tabby-local/src/cli.ts`、`tabby-local/src/config.ts`、`tabby-local/src/hotkeys.ts`、`tabby-local/src/index.ts`、`tabby-local/src/settings.ts`、`tabby-local/src/components/shellSettingsTab.component.ts`、`tabby-local/src/components/shellSettingsTab.component.pug`、`tabby-local/tsconfig.json`、`tabby-local/tsconfig.typings.json` | 接入统一本地目录打开编排、CLI 多目录与分屏标志、`⌘-O` 目录速开快捷键与工具栏按钮、标签栏文件拖放监听，以及全平台可见的 Shell 默认目录打开策略设置；排除 `test/` 于 typings 编译之外 |
 | `tabby-local/src/utils/localDirectoryQuickOpen.ts`、`tabby-local/src/services/localDirectoryOpen.service.ts`、`tabby-local/src/components/directoryQuickOpenModal.component.ts`、`tabby-local/src/components/directoryQuickOpenModal.component.pug`、`tabby-local/src/components/directoryQuickOpenModal.component.scss`、`tabby-local/src/icons/folder-terminal.svg`、`tabby-local/test/localDirectoryQuickOpen.test.ts` | 新增本地目录速开零 DOM 纯逻辑与状态客户端、智能分屏统一打开服务、速开模态框 UI/图标及阶段 2 L0 单测 |
-| `scripts/coport/sim/local-folder-shell.test.mjs` | 路径、队列、Downloads 扫描、CLI 和 Finder 快速操作的 L0 验证 |
+| `scripts/coport/sim/local-folder-shell.test.mjs` | 路径、窗口重投递、Downloads 扫描、CLI、Finder 快速操作及部分安装状态的 L0 验证。跨平台解析 XML，macOS 同时校验原生 `plutil` |
 | `scripts/coport/sim/local_folder_shell.mjs`、`scripts/coport/sim/renderer.mjs` | 在隔离的 macOS 打包应用中验证目录速开、Finder/CLI 投递、串口保活、拖放与 Shell 集成，共用 DevTools 命令以投递带有真实夹具路径的文件 |
 | `docs/specs/local-folder-shell.md`、`docs/delivery/local-folder-shell.md`、`docs/coport/upstream-changes.md` | 目录速开方案、阶段验收记录和上游改动清单 |
 | `tabby-electron/src/sftpContextMenu.ts` | 将依赖 SSH chmod 和断开事件的本地编辑限制在 SFTP 后端 |

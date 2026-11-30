@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const COPORT_WORKFLOW_NAMES = ['Open Coport here.workflow', 'Paste path into Coport.workflow'] as const
@@ -217,16 +217,28 @@ export function installCoportWorkflows (appBundlePath: string, servicesDir: stri
 }
 
 export function removeCoportWorkflows (servicesDir: string): void {
+    const errors: unknown[] = []
     for (const name of COPORT_WORKFLOW_NAMES) {
-        rmSync(join(servicesDir, name), { recursive: true, force: true })
+        try {
+            rmSync(join(servicesDir, name), { recursive: true, force: true })
+        } catch (error) {
+            errors.push(error)
+        }
+    }
+    if (errors.length) {
+        throw new AggregateError(errors, errors.map(String).join(', '))
     }
 }
 
 export function areCoportWorkflowsInstalled (servicesDir: string): boolean {
-    return COPORT_WORKFLOW_NAMES.every(name => {
-        const contents = join(servicesDir, name, 'Contents')
-        return existsSync(join(contents, 'Info.plist')) && existsSync(join(contents, 'document.wflow'))
-    })
+    try {
+        return COPORT_WORKFLOW_NAMES.every(name => ['Info.plist', 'document.wflow'].every(file => {
+            const stat = lstatSync(join(servicesDir, name, 'Contents', file), { throwIfNoEntry: false })
+            return !!stat?.isFile() && stat.size > 0
+        }))
+    } catch {
+        return false
+    }
 }
 
 export function refreshCoportWorkflowServices (): Promise<void> {

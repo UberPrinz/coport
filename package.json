@@ -52,6 +52,7 @@
     "node-abi": "^4",
     "npmlog": "6.0.2",
     "patch-package": "^6",
+    "plist": "^3.1.0",
     "po-gettext-loader": "^1",
     "pug": "3",
     "pug-html-loader": "1.1.5",

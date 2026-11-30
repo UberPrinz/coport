@@ -26,21 +26,26 @@ export class ElectronHostAppService extends HostAppService {
 
         electron.ipcRenderer.on('host:preferences-menu', () => this.zone.run(() => this.settingsUIRequest.next()))
 
-        electron.ipcRenderer.on('cli', (_$event, argv: any, cwd: string, secondInstance: boolean) => this.zone.run(async () => {
+        electron.ipcRenderer.on('cli', (_$event, argv: any, cwd: string, secondInstance: boolean, deliveryId?: number) => this.zone.run(async () => {
             const event = { argv, cwd, secondInstance }
             this.logger.info('CLI arguments received:', event)
 
-            const cliHandlers = injector.get(CLIHandler) as unknown as CLIHandler[]
-            cliHandlers.sort((a, b) => b.priority - a.priority)
-
-            let handled = false
-            for (const handler of cliHandlers) {
-                if (handled && handler.firstMatchOnly) {
-                    continue
+            try {
+                const cliHandlers = injector.get(CLIHandler) as unknown as CLIHandler[]
+                cliHandlers.sort((a, b) => b.priority - a.priority)
+                let handled = false
+                for (const handler of cliHandlers) {
+                    if (handled && handler.firstMatchOnly) {
+                        continue
+                    }
+                    if (await handler.handle(event)) {
+                        this.logger.info('CLI handler matched:', handler.constructor.name)
+                        handled = true
+                    }
                 }
-                if (await handler.handle(event)) {
-                    this.logger.info('CLI handler matched:', handler.constructor.name)
-                    handled = true
+            } finally {
+                if (deliveryId !== undefined) {
+                    electron.ipcRenderer.send('cli:handled', deliveryId)
                 }
             }
         }))

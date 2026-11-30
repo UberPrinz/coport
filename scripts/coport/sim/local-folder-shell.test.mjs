@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import yaml from 'js-yaml'
+import plist from 'plist'
 import { parseArgs } from '../../../app/lib/cli.ts'
 import { listRecentSubdirectories } from '../../../app/lib/coport/localDirectoryService.ts'
-import { createOpenDirectoryArgv, createOpenFileBatcher, createPendingOpenPaths, resolveLocalDirectoryPaths } from '../../../app/lib/coport/openPathQueue.ts'
+import { acceptsExternalOpen, createOpenDirectoryArgv, createOpenFileBatcher, createPendingOpenPaths, deliverToOpenWindow, resolveLocalDirectoryPaths } from '../../../app/lib/coport/openPathQueue.ts'
 import { areCoportWorkflowsInstalled, COPORT_WORKFLOW_NAMES, installCoportWorkflows, removeCoportWorkflows } from '../../../tabby-electron/src/utils/coportWorkflows.ts'
 
 function fixture (t, root = tmpdir()) {
@@ -17,7 +19,24 @@ function fixture (t, root = tmpdir()) {
     return directory
 }
 
-test('directory paths preserve special characters, expand home and fall back from ordinary files', t => {
+const require = createRequire(import.meta.url)
+const { DOMParser } = createRequire(require.resolve('plist'))('@xmldom/xmldom')
+
+function readWorkflowPlist (file) {
+    const xml = readFileSync(file, 'utf8')
+    const doc = new DOMParser({ onError: (level, message) => assert.fail(level + ': ' + message) }).parseFromString(xml, 'application/xml')
+    assert.equal(doc.documentElement.tagName, 'plist')
+    assert.equal(doc.documentElement.getAttribute('version'), '1.0')
+    assert.deepEqual(Array.from(doc.documentElement.childNodes).filter(node => node.nodeType === 1).map(node => node.tagName), ['dict'])
+    const parsed = plist.parse(xml)
+    if (process.platform === 'darwin') {
+        const native = execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', file], { encoding: 'utf8' })
+        assert.deepEqual(parsed, JSON.parse(native))
+    }
+    return parsed
+}
+
+test('directory paths preserve special characters, expand home and fall back from ordinary files', async t => {
     const cwd = fixture(t)
     const directory = join(cwd, '空格 & both \' " quotes\n')
     const file = join(directory, 'notes.txt')
@@ -25,27 +44,53 @@ test('directory paths preserve special characters, expand home and fall back fro
     writeFileSync(file, '')
     const homeDir = fixture(t, homedir())
     const paths = ['空格 & both \' " quotes\n', file, '~', '~/' + homeDir.split('/').at(-1)]
-    const resolved = resolveLocalDirectoryPaths({ paths, cwd, allowFileParent: true })
+    const resolved = await resolveLocalDirectoryPaths({ paths, cwd, allowFileParent: true })
     assert.deepEqual(resolved, { directories: [directory, homedir(), join(homedir(), homeDir.split('/').at(-1))], truncatedCount: 0, errors: [] })
 
-    const result = resolveLocalDirectoryPaths({ paths: [file, '', 'absent', join(file, 'child')], cwd, allowFileParent: false })
+    const result = await resolveLocalDirectoryPaths({ paths: [file, '', 'absent', join(file, 'child')], cwd, allowFileParent: false })
     assert.deepEqual(result.directories, [])
     assert.deepEqual(result.errors.map(error => error.reason), ['not_directory', 'empty', 'not_found', 'not_directory'])
     assert.ok(result.errors.every(error => error.message))
 })
 
-test('directory path limits count only unique valid directories and never exceed five', t => {
+test('directory path limits count only unique valid directories and never exceed five', async t => {
     const cwd = fixture(t)
     const paths = Array.from({ length: 8 }, (_, i) => join(cwd, String(i)))
     paths.forEach(path => mkdirSync(path))
-    const request = { paths: [paths[0], ...paths, join(cwd, 'missing')], cwd, allowFileParent: true }
+    const missing = join(cwd, 'missing')
+    const request = { paths: [paths[0], ...paths, missing, missing], cwd, allowFileParent: true }
     for (const maxCount of [undefined, 9]) {
-        const result = resolveLocalDirectoryPaths({ ...request, maxCount })
+        const failures = []
+        const result = await resolveLocalDirectoryPaths({ ...request, maxCount }, path => failures.push(path))
         assert.deepEqual(result.directories, paths.slice(0, 5))
         assert.equal(result.truncatedCount, 3)
         assert.equal(result.errors[0].reason, 'not_found')
+        assert.equal(result.errors.length, 1)
+        assert.deepEqual(failures, [missing])
     }
-    assert.equal(resolveLocalDirectoryPaths({ ...request, maxCount: 2 }).truncatedCount, 6)
+    assert.equal((await resolveLocalDirectoryPaths({ ...request, maxCount: 2 })).truncatedCount, 6)
+})
+
+test('parent segments follow symlinks through the filesystem before resolving directories or file parents', async t => {
+    const cwd = fixture(t)
+    const parent = join(cwd, 'target')
+    mkdirSync(join(parent, 'child'), { recursive: true })
+    writeFileSync(join(parent, 'notes'), '')
+    symlinkSync(join(parent, 'child'), join(cwd, 'link'))
+    const paths = ['link/..', cwd + '/link/../notes', './link']
+    if (process.platform === 'darwin') {
+        paths.push('/var/..', '/var/../etc/hosts')
+    }
+    const result = await resolveLocalDirectoryPaths({ paths, cwd, allowFileParent: true })
+    const expected = [parent, join(cwd, 'link')]
+    if (process.platform === 'darwin') {
+        expected.push('/private', '/private/etc')
+    }
+    assert.deepEqual(result, { directories: expected, truncatedCount: 0, errors: [] })
+    const noFallback = await resolveLocalDirectoryPaths({
+        paths: ['link/../notes', 'absent/..'], cwd, allowFileParent: false,
+    })
+    assert.deepEqual(noFallback.errors.map(error => error.reason), ['not_directory', 'not_found'])
 })
 
 test('chmod 000 directories report permission denied for opens and Downloads scans', async t => {
@@ -57,7 +102,7 @@ test('chmod 000 directories report permission denied for opens and Downloads sca
     try {
         // On root-run CI, run the same read operations as a non-privileged user.
         const read = async () => [
-            resolveLocalDirectoryPaths({ paths: [locked, join(locked, 'file')], allowFileParent: true }),
+            await resolveLocalDirectoryPaths({ paths: [locked, join(locked, 'file')], allowFileParent: true }),
             await listRecentSubdirectories(locked),
         ]
         let result
@@ -70,7 +115,7 @@ test('chmod 000 directories report permission denied for opens and Downloads sca
                 'import { listRecentSubdirectories } from ' + JSON.stringify(scanModule.href),
                 'const locked = process.argv[1]',
                 'process.stdout.write(JSON.stringify([',
-                '    resolveLocalDirectoryPaths({ paths: [locked, locked + "/file"], allowFileParent: true }),',
+                '    await resolveLocalDirectoryPaths({ paths: [locked, locked + "/file"], allowFileParent: true }),',
                 '    await listRecentSubdirectories(locked),',
                 ']))',
             ].join('\n')
@@ -111,6 +156,43 @@ test('open-file batches collect for 40 ms and cold startup drains pending paths 
 
     pending.append(['/finder/while-cli-starts'])
     assert.deepEqual(pending.take(true), { initialPaths: [], followUpPaths: ['/finder/while-cli-starts'] })
+})
+
+test('external paths bypass a closing window and retry after destruction before readiness or during delivery', async () => {
+    const closing = { isClosing: true, isDestroyed: () => false, waitForReadyOrClosing: () => Promise.resolve() }
+    const starting = { ...closing, isClosing: false, destroyed: false, isDestroyed () { return this.destroyed } }
+    starting.waitForReadyOrClosing = async () => { starting.destroyed = true }
+    const confirming = { ...closing, isClosing: false }
+    confirming.waitForReadyOrClosing = async () => { confirming.isClosing = true }
+    const dispatchFailure = { ...closing, isClosing: false }
+    const interrupted = { ...closing, isClosing: false }
+    const cancelled = { ...closing }
+    const discovered = [closing, starting, confirming, dispatchFailure, interrupted, cancelled]
+    const paths = ['/first', '/second']
+    const calls = []
+    const delivered = await deliverToOpenWindow(
+        () => {
+            const window = discovered.find(acceptsExternalOpen)
+            discovered.splice(discovered.indexOf(window), 1)
+            return window
+        },
+        async window => {
+            calls.push({ window, paths })
+            if (window === dispatchFailure) {
+                window.isDestroyed = () => true
+                throw new Error('WebContents destroyed')
+            }
+            if (window === interrupted) {
+                window.isDestroyed = () => true
+                cancelled.isClosing = false
+                return undefined
+            }
+            return paths
+        },
+    )
+    assert.equal(delivered, paths)
+    assert.deepEqual(calls, [dispatchFailure, interrupted, cancelled].map(window => ({ window, paths })))
+    assert.deepEqual(discovered, [closing])
 })
 
 test('Downloads scans 500 mixed entries, ignores nested files and broken links, and returns the latest 20', async t => {
@@ -169,8 +251,11 @@ test('Finder Quick Actions install and refresh; shell scripts preserve selection
         for (const file of [info, document]) {
             assert.doesNotMatch(readFileSync(file, 'utf8'), /Tabby\.app/)
         }
-        execFileSync('/usr/bin/plutil', ['-lint', '--', info, document])
-        const extracted = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', document], { encoding: 'utf8' }))
+        const service = readWorkflowPlist(info).NSServices
+        assert.equal(service.length, 1)
+        assert.equal(service[0].NSMenuItem.default, COPORT_WORKFLOW_NAMES[workflows.indexOf(workflow)].slice(0, -'.workflow'.length))
+        assert.deepEqual(service[0].NSSendFileTypes, ['public.item'])
+        const extracted = readWorkflowPlist(document)
         assert.equal(extracted.workflowMetaData.workflowTypeIdentifier, 'com.apple.Automator.servicesMenu')
         assert.equal(extracted.workflowMetaData.serviceInputTypeIdentifier, 'com.apple.Automator.fileSystemObject')
         const parameters = extracted.actions[0].action.ActionParameters
@@ -179,6 +264,16 @@ test('Finder Quick Actions install and refresh; shell scripts preserve selection
         return parameters.COMMAND_STRING
     }
     const [openCommand, pasteCommand] = workflows.map(getCommand)
+    const missingDocument = join(workflows[1], 'Contents', 'document.wflow')
+    rmSync(missingDocument)
+    assert.equal(areCoportWorkflowsInstalled(services), false)
+    mkdirSync(missingDocument)
+    assert.throws(() => installCoportWorkflows(app, services))
+    assert.equal(areCoportWorkflowsInstalled(services), false)
+    rmSync(missingDocument, { recursive: true })
+    writeFileSync(missingDocument, '')
+    assert.equal(areCoportWorkflowsInstalled(services), false)
+    installCoportWorkflows(app, services)
     const selectedFolder = join(root, 'first folder 中文')
     const fileParent = join(root, 'file parent \' "\n')
     const selectedFile = join(fileParent, 'a file.txt')
@@ -228,6 +323,13 @@ test('open CLI accepts multiple directories, flags and the default cwd', () => {
     assert.equal(newTab.newTab, true)
     assert.deepEqual(parseArgs(['Coport', 'open'], '/cwd').directory, ['/cwd'])
     assert.deepEqual(parseArgs(['/usr/bin/node', 'app', 'open', '/with 空格'], '/cwd').directory, ['/with 空格'])
+    assert.deepEqual(parseArgs(['Coport', 'open', '--', '-foo'], '/cwd').directory, ['-foo'])
+    assert.deepEqual(parseArgs(['Coport', 'open', '/a', '--', '-foo', '/b'], '/cwd').directory, ['/a', '-foo', '/b'])
+    const literal = parseArgs(['Coport', 'open', '--split', '/a', '--new-tab', '--', '-foo', '/b', '007', '--split'], '/cwd')
+    assert.deepEqual(literal._, ['open'])
+    assert.deepEqual(literal.directory, ['/a', '-foo', '/b', '007', '--split'])
+    assert.equal(literal.split, true)
+    assert.equal(literal.newTab, true)
 })
 
 test('older tabby links retain literal directory strings and repeated values form a batch', async () => {

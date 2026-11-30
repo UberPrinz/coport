@@ -27,7 +27,7 @@ export function installLocalDirectoryIpc (isolatedDir: string): void {
         return listRecentSubdirectories(getDownloadsPath(isolatedDir), { limit: options?.limit })
     })
 
-    ipcMain.handle('coport-local-dir:resolve-paths', (event, request?: Parameters<typeof resolveLocalDirectoryPaths>[0]) => {
+    ipcMain.handle('coport-local-dir:resolve-paths', async (event, request?: Parameters<typeof resolveLocalDirectoryPaths>[0]) => {
         requireMainFrame(event)
         if (!request || !Array.isArray(request.paths) || request.paths.some(path => typeof path !== 'string') ||
             typeof request.allowFileParent !== 'boolean' || (request.cwd !== undefined && typeof request.cwd !== 'string')) {

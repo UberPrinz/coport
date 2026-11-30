@@ -85,41 +85,49 @@ export class ShellIntegrationService {
     }
 
     async install (): Promise<void> {
-        const exe: string = process.env.PORTABLE_EXECUTABLE_FILE ?? this.electron.app.getPath('exe')
-        if (this.hostApp.platform === Platform.macOS) {
-            await this.updateCoportWorkflows('install')
-        } else if (this.hostApp.platform === Platform.Windows) {
-            for (const registryKey of this.registryKeys) {
-                wnr.createRegistryKey(wnr.HK.CU, registryKey.path)
-                wnr.createRegistryKey(wnr.HK.CU, registryKey.path + '\\command')
-                wnr.setRegistryValue(wnr.HK.CU, registryKey.path, '', wnr.REG.SZ, registryKey.value)
-                wnr.setRegistryValue(wnr.HK.CU, registryKey.path, 'Icon', wnr.REG.SZ, exe)
-                wnr.setRegistryValue(wnr.HK.CU, registryKey.path + '\\command', '', wnr.REG.SZ, exe + ' ' + registryKey.command)
-            }
+        try {
+            const exe: string = process.env.PORTABLE_EXECUTABLE_FILE ?? this.electron.app.getPath('exe')
+            if (this.hostApp.platform === Platform.macOS) {
+                await this.updateCoportWorkflows('install')
+            } else if (this.hostApp.platform === Platform.Windows) {
+                for (const registryKey of this.registryKeys) {
+                    wnr.createRegistryKey(wnr.HK.CU, registryKey.path)
+                    wnr.createRegistryKey(wnr.HK.CU, registryKey.path + '\\command')
+                    wnr.setRegistryValue(wnr.HK.CU, registryKey.path, '', wnr.REG.SZ, registryKey.value)
+                    wnr.setRegistryValue(wnr.HK.CU, registryKey.path, 'Icon', wnr.REG.SZ, exe)
+                    wnr.setRegistryValue(wnr.HK.CU, registryKey.path + '\\command', '', wnr.REG.SZ, exe + ' ' + registryKey.command)
+                }
 
-            if (wnr.getRegistryKey(wnr.HK.CU, 'Software\\Classes\\Directory\\Background\\shell\\Open Tabby here')) {
-                wnr.deleteRegistryKey(wnr.HK.CU, 'Software\\Classes\\Directory\\Background\\shell\\Open Tabby here')
+                if (wnr.getRegistryKey(wnr.HK.CU, 'Software\\Classes\\Directory\\Background\\shell\\Open Tabby here')) {
+                    wnr.deleteRegistryKey(wnr.HK.CU, 'Software\\Classes\\Directory\\Background\\shell\\Open Tabby here')
+                }
+                if (wnr.getRegistryKey(wnr.HK.CU, 'Software\\Classes\\*\\shell\\Paste path into Tabby')) {
+                    wnr.deleteRegistryKey(wnr.HK.CU, 'Software\\Classes\\*\\shell\\Paste path into Tabby')
+                }
             }
-            if (wnr.getRegistryKey(wnr.HK.CU, 'Software\\Classes\\*\\shell\\Paste path into Tabby')) {
-                wnr.deleteRegistryKey(wnr.HK.CU, 'Software\\Classes\\*\\shell\\Paste path into Tabby')
-            }
+        } finally {
+            this.electron.ipcRenderer.send('coport-shell-integration:notify-changed')
         }
     }
 
     async remove (): Promise<void> {
-        if (this.hostApp.platform === Platform.macOS) {
-            await this.updateCoportWorkflows('remove')
-        } else if (this.hostApp.platform === Platform.Windows) {
-            for (const registryKey of this.registryKeys) {
-                wnr.deleteRegistryKey(wnr.HK.CU, registryKey.path)
+        try {
+            if (this.hostApp.platform === Platform.macOS) {
+                await this.updateCoportWorkflows('remove')
+            } else if (this.hostApp.platform === Platform.Windows) {
+                for (const registryKey of this.registryKeys) {
+                    wnr.deleteRegistryKey(wnr.HK.CU, registryKey.path)
+                }
             }
+        } finally {
+            this.electron.ipcRenderer.send('coport-shell-integration:notify-changed')
         }
     }
 
     private async updatePaths (): Promise<void> {
         // Update paths in case of an update
         if (this.hostApp.platform === Platform.macOS && areCoportWorkflowsInstalled(this.servicesDir)) {
-            await this.updateCoportWorkflows('install')
+            await this.install()
         } else if (this.hostApp.platform === Platform.Windows && await this.isInstalled()) {
             await this.install()
         }

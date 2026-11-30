@@ -22,7 +22,7 @@ interface ParserConfig {
     version?: string
 }
 
-export function createParserConfig (cwd: string, version?: string): ParserConfig {
+export function createParserConfig (version?: string): ParserConfig {
     return {
         usage: 'tabby [command] [arguments]',
         commands: [
@@ -34,7 +34,7 @@ export function createParserConfig (cwd: string, version?: string): ParserConfig
                     'new-tab': { type: 'boolean', describe: 'Open in a new tab' },
                 },
                 positionals: {
-                    directory: { type: 'string', 'default': [cwd] },
+                    directory: { type: 'string' },
                 },
             },
             {
@@ -130,7 +130,16 @@ function createParserFromConfig (config: ParserConfig) {
 
 export function parseArgs (argv: string[], cwd: string, version?: string): any {
     const args = /(?:^|[\\/])node(?:js)?(?:\.exe)?$/i.test(argv[0] ?? '') ? argv.slice(2) : argv.slice(1)
-    const config = createParserConfig(cwd, version)
+    const config = createParserConfig(version)
     const parser = createParserFromConfig(config)
-    return parser.parse(args)
+    const parsed = parser.parse(args)
+    if (parsed._[0] === 'open' && Array.isArray(parsed.directory)) {
+        const separator = args.indexOf('--')
+        // yargs puts the literal tail outside the variadic positional.
+        const directories = parsed.directory.concat(separator === -1 ? [] : args.slice(separator + 1))
+        parsed.directory = directories.length ? directories : [cwd]
+        parsed._ = ['open']
+        delete parsed['--']
+    }
+    return parsed
 }

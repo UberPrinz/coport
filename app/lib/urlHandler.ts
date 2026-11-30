@@ -5,7 +5,7 @@ export function isTabbyURL (arg: string): boolean {
     return arg.toLowerCase().startsWith('tabby://')
 }
 
-export function parseTabbyURL (url: string, cwd: string = process.cwd()): any {
+export function parseTabbyURL (url: string): any {
     try {
         if (!isTabbyURL(url)) {
             return null
@@ -14,7 +14,7 @@ export function parseTabbyURL (url: string, cwd: string = process.cwd()): any {
         // NOTE: the url host may be lowercased (xdg-open), need to use the original command
         const urlInstance = new URL(url)
         const command = urlInstance.host || urlInstance.pathname.replace(/^\/+/, '')
-        const config = createParserConfig(cwd)
+        const config = createParserConfig()
         const commandConfig = config.commands.find(cmd => {
             const primaryCommand = Array.isArray(cmd.command) ? cmd.command[0] : cmd.command
             return command.toLowerCase() === primaryCommand.split(/\s+/)[0].toLowerCase()
