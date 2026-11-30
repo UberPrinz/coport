@@ -226,6 +226,10 @@ export abstract class PlatformService {
     abstract startUpload (options?: FileUploadOptions): Promise<FileUpload[]>
     abstract startUploadDirectory (paths?: string[]): Promise<DirectoryUpload>
 
+    getPathForFile? (_file: File): string | null {
+        return null
+    }
+
     async startUploadFromDragEvent (event: DragEvent, multiple = false, canAccept?: () => boolean): Promise<DirectoryUpload> {
         const result = new DirectoryUpload()
 

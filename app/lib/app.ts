@@ -12,11 +12,16 @@ import { Window, WindowOptions } from './window'
 import { pluginManager } from './pluginManager'
 import { PTYManager } from './pty'
 import { logMainError } from './errors'
+import { resolveLocalDirectoryPaths } from './coport/openPathQueue'
+
+type ExternalOpenSource = 'open-file' | 'second-instance'
+type ExternalOpenState = 'cold' | 'background' | 'warm'
 
 export class Application {
     private tray?: Tray
     private ptyManager = new PTYManager()
     private windows: Window[] = []
+    private pendingWindow?: Promise<Window>
     private cachedPlasmaVersion?: [number, number] | null
     private globalHotkey$ = new Subject<void>()
     private quitRequested = false
@@ -146,6 +151,28 @@ export class Application {
         return window
     }
 
+    async ensureWindowReady (options?: WindowOptions): Promise<Window> {
+        const target = this.windows.find(window => !window.isDestroyed() && window.isFocused()) ??
+            [...this.windows].reverse().find(window => !window.isDestroyed())
+        if (!target) {
+            this.pendingWindow ??= this.newWindow(options)
+        }
+
+        const creating = this.pendingWindow
+        try {
+            const window = creating ? await creating : target!
+            await window.ready
+            if (window.isDestroyed()) {
+                throw new Error('Window closed before the renderer was ready')
+            }
+            return window
+        } finally {
+            if (this.pendingWindow === creating) {
+                this.pendingWindow = undefined
+            }
+        }
+    }
+
     onGlobalHotkey (): void {
         let isPresent = this.windows.some(x => x.isFocused() && x.isVisible())
         const isDockedOnTop = this.windows.some(x => x.isDockedOnTop())
@@ -162,12 +189,6 @@ export class Application {
             for (const window of this.windows) {
                 window.present()
             }
-        }
-    }
-
-    presentAllWindows (): void {
-        for (const window of this.windows) {
-            window.present()
         }
     }
 
@@ -291,12 +312,31 @@ export class Application {
         }
     }
 
-    async handleSecondInstance (argv: string[], cwd: string): Promise<void> {
-        if (!this.windows.length) {
-            await this.newWindow()
+    async handleSecondInstance (argv: string[], cwd: string, source: ExternalOpenSource = 'second-instance'): Promise<void> {
+        const windowCreated = !this.hasWindows()
+        const window = await this.ensureWindowReady()
+        this.passExternalCliArguments(window, argv, cwd, source, windowCreated ? 'background' : 'warm', windowCreated, true)
+        await window.present()
+    }
+
+    passExternalCliArguments (
+        window: Window,
+        argv: string[],
+        cwd: string,
+        source: ExternalOpenSource,
+        appState: ExternalOpenState,
+        windowCreated: boolean,
+        secondInstance: boolean,
+    ): void {
+        const parsed = window.passCliArguments(argv, cwd, secondInstance)
+        const paths: string[] = parsed?._?.[0] === 'open' && parsed.directory !== undefined ? [parsed.directory].flat() : []
+        const { directories, truncatedCount, errors } = resolveLocalDirectoryPaths({ paths, cwd, allowFileParent: true })
+        const context = { source, appState, windowCreated, rawCount: paths.length, resolvedCount: directories.length, truncatedCount }
+        if (truncatedCount || errors.length) {
+            console.warn('coport: external open dispatched', { ...context, errors: errors.map(error => error.reason) })
+        } else {
+            console.info('coport: external open dispatched', context)
         }
-        this.presentAllWindows()
-        this.windows[this.windows.length - 1].passCliArguments(argv, cwd, true)
     }
 
     private setupMenu () {

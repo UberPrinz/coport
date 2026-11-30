@@ -1,9 +1,15 @@
 import * as path from 'path'
-import * as fs from 'mz/fs'
-import { execFile } from 'mz/child_process'
+import { homedir } from 'node:os'
 import { Injectable } from '@angular/core'
 import { HostAppService, Platform } from 'tabby-core'
 import { ElectronService } from '../services/electron.service'
+import {
+    areCoportWorkflowsInstalled,
+    COPORT_WORKFLOW_NAMES,
+    installCoportWorkflows,
+    refreshCoportWorkflowServices,
+    removeCoportWorkflows,
+} from '../utils/coportWorkflows'
 
 /* eslint-disable block-scoped-var */
 
@@ -13,9 +19,6 @@ try {
 
 @Injectable({ providedIn: 'root' })
 export class ShellIntegrationService {
-    private automatorWorkflows = ['Open Tabby here.workflow', 'Paste path into Tabby.workflow']
-    private automatorWorkflowsLocation: string
-    private automatorWorkflowsDestination: string
     private registryKeys = [
         {
             path: 'Software\\Classes\\Directory\\Background\\shell\\Tabby',
@@ -38,21 +41,41 @@ export class ShellIntegrationService {
         private electron: ElectronService,
         private hostApp: HostAppService,
     ) {
-        if (this.hostApp.platform === Platform.macOS) {
-            this.automatorWorkflowsLocation = path.join(
-                path.dirname(path.dirname(this.electron.app.getPath('exe'))),
-                'Resources',
-                'extras',
-                'automator-workflows',
-            )
-            this.automatorWorkflowsDestination = path.join(process.env.HOME!, 'Library', 'Services')
+        void this.updatePaths().catch(error => console.error('coport: could not refresh shell integration', error.message))
+    }
+
+    private get servicesDir (): string {
+        const isolatedDir = this.electron.app.commandLine.getSwitchValue('user-data-dir')
+        if (isolatedDir && process.env.COPORT_TEST_SERVICES_DIR) {
+            return path.resolve(process.env.COPORT_TEST_SERVICES_DIR)
         }
-        this.updatePaths()
+        return path.join(homedir(), 'Library', 'Services')
+    }
+
+    private async updateCoportWorkflows (action: 'install' | 'remove'): Promise<void> {
+        const executable = this.electron.app.getPath('exe')
+        const appBundlePath = path.dirname(path.dirname(path.dirname(executable)))
+        const context = { action, appBundlePath, workflowNames: COPORT_WORKFLOW_NAMES }
+        try {
+            if (action === 'install') {
+                if (!appBundlePath.endsWith('.app')) {
+                    throw new Error('Could not locate the application bundle')
+                }
+                installCoportWorkflows(appBundlePath, this.servicesDir)
+            } else {
+                removeCoportWorkflows(this.servicesDir)
+            }
+            await refreshCoportWorkflowServices()
+            console.info('coport: Finder Quick Actions updated', context)
+        } catch (error) {
+            console.error('coport: could not update Finder Quick Actions', { ...context, errorMessage: error.message })
+            throw error
+        }
     }
 
     async isInstalled (): Promise<boolean> {
         if (this.hostApp.platform === Platform.macOS) {
-            return fs.exists(path.join(this.automatorWorkflowsDestination, this.automatorWorkflows[0]))
+            return areCoportWorkflowsInstalled(this.servicesDir)
         } else if (this.hostApp.platform === Platform.Windows) {
             return !!wnr.getRegistryKey(wnr.HK.CU, this.registryKeys[0].path)
         }
@@ -62,9 +85,7 @@ export class ShellIntegrationService {
     async install (): Promise<void> {
         const exe: string = process.env.PORTABLE_EXECUTABLE_FILE ?? this.electron.app.getPath('exe')
         if (this.hostApp.platform === Platform.macOS) {
-            for (const wf of this.automatorWorkflows) {
-                await execFile('cp', ['-r', path.join(this.automatorWorkflowsLocation, wf), this.automatorWorkflowsDestination])
-            }
+            await this.updateCoportWorkflows('install')
         } else if (this.hostApp.platform === Platform.Windows) {
             for (const registryKey of this.registryKeys) {
                 wnr.createRegistryKey(wnr.HK.CU, registryKey.path)
@@ -85,9 +106,7 @@ export class ShellIntegrationService {
 
     async remove (): Promise<void> {
         if (this.hostApp.platform === Platform.macOS) {
-            for (const wf of this.automatorWorkflows) {
-                await execFile('rm', ['-rf', path.join(this.automatorWorkflowsDestination, wf)])
-            }
+            await this.updateCoportWorkflows('remove')
         } else if (this.hostApp.platform === Platform.Windows) {
             for (const registryKey of this.registryKeys) {
                 wnr.deleteRegistryKey(wnr.HK.CU, registryKey.path)
@@ -97,10 +116,10 @@ export class ShellIntegrationService {
 
     private async updatePaths (): Promise<void> {
         // Update paths in case of an update
-        if (this.hostApp.platform === Platform.Windows) {
-            if (await this.isInstalled()) {
-                await this.install()
-            }
+        if (this.hostApp.platform === Platform.macOS && areCoportWorkflowsInstalled(this.servicesDir)) {
+            await this.updateCoportWorkflows('install')
+        } else if (this.hostApp.platform === Platform.Windows && await this.isInstalled()) {
+            await this.install()
         }
     }
 }

@@ -25,6 +25,7 @@ process.setSourceMapsEnabled(true)
 import './sentry'
 import './lru'
 import { parseArgs } from './cli'
+import { isTabbyURL } from './urlHandler'
 import { Application } from './app'
 import electronDebug from 'electron-debug'
 import { loadConfig } from './config'
@@ -36,7 +37,10 @@ import { AdbService } from './coport/adbService'
 import { installAdbIpc } from './coport/adbIpc'
 import { installFilePanelStateIpc } from './coport/filePanelStateIpc'
 
-const argv = parseArgs(process.argv, process.cwd())
+import { installLocalDirectoryIpc } from './coport/localDirectoryIpc'
+import { createOpenDirectoryArgv, createOpenFileBatcher, createPendingOpenPaths } from './coport/openPathQueue'
+
+const argv = parseArgs(process.argv, process.cwd(), app.getVersion())
 
 // eslint-disable-next-line @typescript-eslint/init-declarations
 let configStore: any
@@ -104,42 +108,19 @@ if (argv.d) {
     })
 }
 
-app.on('activate', async () => {
-    if (quitting || !app.isReady()) {
-        return
-    }
-    if (!application.hasWindows()) {
-        application.newWindow()
-    } else {
-        application.focus()
-    }
-})
+const pendingOpenPaths = createPendingOpenPaths()
+let initialCliDispatched = false
 
-// Handle URL scheme on macOS
-app.on('open-url', async (event, url) => {
-    event.preventDefault()
-    console.log('Received open-url event:', url)
-    if (!application.hasWindows()) {
-        process.argv.push(url)
-    } else {
-        await app.whenReady()
-        application.handleSecondInstance([url], process.cwd())
+const openFiles = createOpenFileBatcher(paths => {
+    if (!initialCliDispatched) {
+        pendingOpenPaths.append(paths)
+    } else if (!quitting) {
+        void application.handleSecondInstance(createOpenDirectoryArgv(paths), process.cwd(), 'open-file')
+            .catch(error => logMainError('Could not open files', error))
     }
 })
 
-app.on('second-instance', async (_event, newArgv, cwd) => {
-    // coport: A shim launch must not reveal any windows.
-    if (!quitting && !newArgv.includes('--coport-background')) {
-        application.handleSecondInstance(newArgv, cwd)
-    }
-})
-
-if (!app.requestSingleInstanceLock()) {
-    app.quit()
-    app.exit(0)
-}
-
-app.on('ready', async () => {
+async function start (): Promise<void> {
     if (process.platform === 'darwin') {
         app.dock?.setMenu(Menu.buildFromTemplate([
             {
@@ -156,16 +137,38 @@ app.on('ready', async () => {
         installSerialIpc(serial)
         stopAdbTransfers = installAdbIpc(adb)
         installFilePanelStateIpc()
+        installLocalDirectoryIpc(isolatedDir)
         await mcp?.start()
         console.log('coport: ready')
+        const cwd = process.cwd()
         if (background) {
+            await openFiles.whenIdle()
+            const { initialPaths } = pendingOpenPaths.take(false)
+            initialCliDispatched = true
+            if (initialPaths.length) {
+                void application.handleSecondInstance(createOpenDirectoryArgv(initialPaths), cwd, 'open-file')
+                    .catch(error => logMainError('Could not open files', error))
+            }
             return
         }
 
-        const window = await application.newWindow({ hidden: argv.hidden })
-        await window.ready
-        window.passCliArguments(process.argv, process.cwd(), false)
-        window.focus()
+        const window = await application.ensureWindowReady({ hidden: argv.hidden })
+        await openFiles.whenIdle()
+        const { initialPaths, followUpPaths } = pendingOpenPaths.take(!!argv._.length || process.argv.some(isTabbyURL))
+        initialCliDispatched = true
+        if (initialPaths.length) {
+            application.passExternalCliArguments(window, createOpenDirectoryArgv(initialPaths), cwd, 'open-file', 'cold', true, false)
+        } else {
+            window.passCliArguments(process.argv, cwd, false)
+        }
+        if (followUpPaths.length) {
+            application.passExternalCliArguments(window, createOpenDirectoryArgv(followUpPaths), cwd, 'open-file', 'cold', true, true)
+        }
+        if (initialPaths.length || followUpPaths.length) {
+            await window.present()
+        } else {
+            window.focus()
+        }
     } catch (err) {
         await mcp?.stop()
         logMainError('Failed to start Coport', err)
@@ -174,4 +177,57 @@ app.on('ready', async () => {
         }
         app.exit(1)
     }
+}
+
+const startupComplete = new Promise<void>(done => {
+    app.once('ready', () => {
+        void start().finally(done)
+    })
 })
+
+app.on('open-file', (event, filePath) => {
+    event.preventDefault()
+    if (!quitting) {
+        openFiles.enqueue(filePath)
+    }
+})
+
+app.on('activate', async () => {
+    if (!app.isReady() || (!initialCliDispatched && !background)) {
+        return
+    }
+    await startupComplete
+    await openFiles.whenIdle()
+    if (!quitting) {
+        const window = await application.ensureWindowReady()
+        await window.present()
+    }
+})
+
+// Handle URL scheme on macOS.
+app.on('open-url', async (event, url) => {
+    event.preventDefault()
+    if (!initialCliDispatched && !background && !application.hasWindows()) {
+        process.argv.push(url)
+    } else {
+        await startupComplete
+        if (!quitting) {
+            await application.handleSecondInstance([url], process.cwd())
+        }
+    }
+})
+
+app.on('second-instance', async (_event, newArgv, cwd) => {
+    // coport: A shim launch must not reveal any windows.
+    if (!newArgv.includes('--coport-background')) {
+        await startupComplete
+        if (!quitting) {
+            await application.handleSecondInstance(newArgv, cwd)
+        }
+    }
+})
+
+if (!app.requestSingleInstanceLock()) {
+    app.quit()
+    app.exit(0)
+}

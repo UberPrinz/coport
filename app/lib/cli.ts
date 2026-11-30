@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import createYargs from 'yargs/yargs'
 
 interface YargsOption {
     type?: 'string' | 'number' | 'boolean' | 'array'
@@ -19,18 +19,22 @@ interface ParserConfig {
     usage: string
     commands: CommandConfig[]
     options: Record<string, YargsOption>
-    version: string
+    version?: string
 }
 
-export function createParserConfig (cwd: string): ParserConfig {
+export function createParserConfig (cwd: string, version?: string): ParserConfig {
     return {
         usage: 'tabby [command] [arguments]',
         commands: [
             {
-                command: 'open [directory]',
-                description: 'open a shell in a directory',
+                command: 'open [directory...]',
+                description: 'open shells in local directories',
                 options: {
-                    directory: { type: 'string', 'default': cwd },
+                    split: { type: 'boolean', describe: 'Open in a split pane' },
+                    'new-tab': { type: 'boolean', describe: 'Open in a new tab' },
+                },
+                positionals: {
+                    directory: { type: 'string', 'default': [cwd] },
                 },
             },
             {
@@ -94,7 +98,7 @@ export function createParserConfig (cwd: string): ParserConfig {
                 type: 'boolean',
             },
         },
-        version: app.getVersion(),
+        version,
     }
 }
 
@@ -106,8 +110,7 @@ function applyOptionsToYargs (yargsInstance: any, options: Record<string, YargsO
 }
 
 function createParserFromConfig (config: ParserConfig) {
-    const yargs = require('yargs/yargs')
-    let parser = yargs().usage(config.usage)
+    let parser = createYargs().usage(config.usage)
     config.commands.forEach(cmd => {
         const builder = (yargsInstance: any) => {
             let instance = yargsInstance
@@ -122,12 +125,12 @@ function createParserFromConfig (config: ParserConfig) {
         parser = parser.command(cmd.command, cmd.description, builder)
     })
     parser = applyOptionsToYargs(parser, config.options, 'option')
-    return parser.version(config.version).help('help')
+    return parser.version(config.version ?? false).help('help')
 }
 
-export function parseArgs (argv: string[], cwd: string): any {
-    const args = argv[0].includes('node') ? argv.slice(2) : argv.slice(1)
-    const config = createParserConfig(cwd)
+export function parseArgs (argv: string[], cwd: string, version?: string): any {
+    const args = /(?:^|[\\/])node(?:js)?(?:\.exe)?$/i.test(argv[0] ?? '') ? argv.slice(2) : argv.slice(1)
+    const config = createParserConfig(cwd, version)
     const parser = createParserFromConfig(config)
     return parser.parse(args)
 }

@@ -1,6 +1,6 @@
 import * as glasstron from 'glasstron'
 import { Subject, Observable, debounceTime } from 'rxjs'
-import { BrowserWindow, app, ipcMain, Rectangle, Menu, screen, BrowserWindowConstructorOptions, TouchBar, nativeImage, WebContents, nativeTheme } from 'electron'
+import { BrowserWindow, app, ipcMain, Rectangle, Menu, screen, BrowserWindowConstructorOptions, TouchBar, nativeImage, WebContents, nativeTheme, type IpcMainEvent } from 'electron'
 import ElectronConfig = require('electron-config')
 import { enable as enableRemote } from '@electron/remote/main'
 import * as path from 'path'
@@ -168,13 +168,17 @@ export class Window {
         // coport: Updates are managed outside the application.
 
         this.ready = new Promise(resolve => {
-            const listener = event => {
-                if (event.sender === this.window?.webContents) {
-                    ipcMain.removeListener('app:ready', listener as any)
+            const onReady = (event: IpcMainEvent) => {
+                if (event.sender === this.webContents) {
+                    ipcMain.removeListener('app:ready', onReady)
                     resolve()
                 }
             }
-            ipcMain.on('app:ready', listener)
+            ipcMain.on('app:ready', onReady)
+            this.closed$.subscribe(() => {
+                ipcMain.removeListener('app:ready', onReady)
+                resolve()
+            })
         })
     }
 
@@ -293,13 +297,11 @@ export class Window {
         this.window.moveTop()
     }
 
-    passCliArguments (argv: string[], cwd: string, secondInstance: boolean): void {
+    passCliArguments (argv: string[], cwd: string, secondInstance: boolean): any {
         const urlArg = argv.find(arg => isTabbyURL(arg))
-        if (urlArg) {
-            this.send('cli', parseTabbyURL(urlArg, cwd), cwd, secondInstance)
-        } else {
-            this.send('cli', parseArgs(argv, cwd), cwd, secondInstance)
-        }
+        const parsed = urlArg ? parseTabbyURL(urlArg, cwd) : parseArgs(argv, cwd, app.getVersion())
+        this.send('cli', parsed, cwd, secondInstance)
+        return parsed
     }
 
     private async enableDockedWindowStyles (enabled: boolean) {
