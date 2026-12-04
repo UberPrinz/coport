@@ -34,6 +34,13 @@ export class SerialHub {
     private evidence?: { token: symbol, stale: number }
     private closed = false
     writesPaused = false
+    private owner?: symbol
+    private deferred: Write[] = []
+    private deferredBytes = 0
+    onDeferred?: () => void
+    get deferredInputBytes (): number { return this.deferredBytes }
+    writeSeq = 0
+    lastWriteAt = 0
     humanWriteSeq = 0
     onEnqueued?: (data: Buffer) => void
 
@@ -46,8 +53,72 @@ export class SerialHub {
     get hasPendingWrites (): boolean { return !!this.writes.length }
     get wantsWrite (): boolean { return !this.writesPaused && !!this.writes.length && !this.bytesAheadOfInterrupt }
 
+    get leased (): boolean { return this.owner !== undefined }
+    get inputPending (): boolean { return this.inputOwner !== undefined || this.orphanedInput }
+    get lineBusy (): boolean { return this.writes.length > 0 || this.pendingInterrupt !== undefined || this.interruptReserved }
+
+    acquireLease (owner: symbol): void {
+        this.checkWritable()
+        if (this.leased || this.lineBusy || this.inputPending) {
+            throw this.busy()
+        }
+        this.owner = owner
+        this.invalidatePrompt()
+    }
+
+    leaseWrite (owner: symbol, data: Buffer, done?: () => void): number {
+        this.checkWritable()
+        if (this.owner !== owner || !this.leased) {
+            throw this.busy()
+        }
+        if (data.length) {
+            this.reserve(data.length)
+            this.queueWrite(data, done)
+        }
+        return data.length
+    }
+
+    releaseLease (owner: symbol, { promptRestored }: { promptRestored: boolean }): void {
+        if (!this.leased || this.owner !== owner) {
+            throw this.busy()
+        }
+        this.owner = undefined
+        this.promptReady = promptRestored
+        this.fencePromptEvidence()
+        for (const write of this.deferred) {
+            this.arbitrate(write.data, 'human')
+            this.humanWriteSeq++
+            this.queueWrite(write.data, write.done, true)
+        }
+        this.deferred.length = 0
+        this.deferredBytes = 0
+    }
+
+    private queueWrite (data: Buffer, done?: () => void, notify = false): void {
+        this.writeSeq++
+        this.lastWriteAt = Date.now()
+        this.writes.push({ data, offset: 0, done })
+        if (notify) { this.onEnqueued?.(data) }
+        this.writable()
+    }
+
     enqueue (data: Buffer, source: WriteSource, done?: () => void): number {
         this.checkWritable()
+        if (this.leased) {
+            if (source === 'terminal') {
+                return 0
+            }
+            if (source !== 'human' || data.length + this.deferredBytes > 4096) {
+                throw this.busy()
+            }
+            if (data.length) {
+                this.reserve(data.length)
+                this.deferred.push({ data: Buffer.from(data), offset: 0, done })
+                this.deferredBytes += data.length
+                this.onDeferred?.()
+            }
+            return data.length
+        }
         this.reserve(data.length)
         try {
             if (!data.length) {
@@ -57,9 +128,7 @@ export class SerialHub {
             if (source === 'human') {
                 this.humanWriteSeq++
             }
-            this.writes.push({ data, offset: 0, done })
-            this.onEnqueued?.(data)
-            this.writable()
+            this.queueWrite(data, done, true)
             return data.length
         } catch (error) {
             this.outstanding -= data.length
@@ -75,6 +144,7 @@ export class SerialHub {
     }
 
     reserveInterrupt (): void {
+        if (this.leased) { throw this.busy() }
         if (!this.interruptReserved) {
             this.reserve(1)
             this.interruptReserved = true
@@ -99,6 +169,7 @@ export class SerialHub {
 
     enqueueUrgent (data: Buffer, done?: () => void): symbol | undefined {
         this.checkWritable()
+        if (this.leased) { throw this.busy() }
         if (!data.length) {
             return undefined
         }
@@ -112,6 +183,8 @@ export class SerialHub {
             this.reserve(data.length)
         }
 
+        this.writeSeq++
+        this.lastWriteAt = Date.now()
         const id = this.pendingInterrupt = Symbol()
         if (!this.orphanedInput) {
             this.invalidatePrompt()
@@ -158,7 +231,7 @@ export class SerialHub {
     }
 
     private fencePromptEvidence (): void {
-        if (!this.closed && this.submission !== 'ambiguous' && !this.evidence && !this.writes.length &&
+        if (!this.closed && !this.leased && this.submission !== 'ambiguous' && !this.evidence && !this.writes.length &&
             (!this.inputOwner || (this.orphanedInput && this.inputStartedAtPrompt))) {
             this.evidence = { token: Symbol(), stale: this.device.queuedReadBytes() }
         }
@@ -301,6 +374,9 @@ export class SerialHub {
 
     close (): void {
         this.closed = true
+        this.owner = undefined
+        this.deferred.length = 0
+        this.deferredBytes = 0
         this.writes.length = 0
         this.outstanding = 0
         this.pendingInterrupt = undefined

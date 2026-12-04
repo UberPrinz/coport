@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms'
 import { NgbModule } from '@ng-bootstrap/ng-bootstrap'
 import { ToastrModule } from 'ngx-toastr'
 import TabbyCoreModule, { ConfigProvider, HotkeyProvider, HotkeysService, ProfileProvider } from 'tabby-core'
+import TabbySSHModule from 'tabby-ssh'
 import TabbyTerminalModule from 'tabby-terminal'
 
 import { SerialProfileSettingsComponent } from './components/serialProfileSettings.component'
@@ -21,6 +22,7 @@ import { SerialProfilesService } from './profiles'
         FormsModule,
         ToastrModule,
         TabbyCoreModule,
+        TabbySSHModule,
         TabbyTerminalModule,
     ],
     providers: [
@@ -48,4 +50,10 @@ export default class SerialModule { // eslint-disable-line @typescript-eslint/no
 }
 
 export { SerialTabComponent }
-export { SerialSession, SerialIpcError } from './api'
+export { SerialSession, SerialIpcError, SerialFileState } from './api'
+export {
+    SerialFileBackend,
+    SERIAL_LARGE_TRANSFER_THRESHOLD,
+    estimateSerialTransferSeconds,
+    formatSerialTransferEta,
+} from './serialFileBackend'

@@ -21,6 +21,7 @@ function terminalSize ({ cols, rows }: TerminalSize): TerminalSize {
 interface View {
     viewId: string
     window: BrowserWindow
+    signal: AbortSignal
     sender: WebContents
     profileId?: string
     dispose: () => Promise<void>
@@ -28,7 +29,7 @@ interface View {
     resize: (size: TerminalSize) => Promise<void>
 }
 
-export function installSerialIpc (manager: SessionManager, store: SerialSettingsStore): void {
+export function installSerialIpc (manager: SessionManager, store: SerialSettingsStore): (sender: WebContents, generation: string) => { signal: AbortSignal, session: SerialSession } {
     const views = new Map<string, View>()
 
     const pendingViews = new Map<string, { sender: WebContents, cancelled: boolean }>()
@@ -90,6 +91,9 @@ export function installSerialIpc (manager: SessionManager, store: SerialSettings
                 buffered -= bytes
             }
         }
+        const fileState = (state: object) => {
+            if (!sender.isDestroyed()) { sender.send('coport-serial-fs:state', state) }
+        }
         const ended = (event: object) => {
             if (!sender.isDestroyed()) {
                 sender.send('coport-serial:ended', event)
@@ -120,6 +124,7 @@ export function installSerialIpc (manager: SessionManager, store: SerialSettings
                 views.delete(generation)
             }
             session.off('output', output)
+            session.off('file-state', fileState)
             session.off('ended', ended)
             sender.off('destroyed', dispose)
             sender.off('render-process-gone', dispose)
@@ -128,7 +133,7 @@ export function installSerialIpc (manager: SessionManager, store: SerialSettings
             return manager.release(generation, token).catch(console.error)
         }
         view = {
-            sender, window, viewId, profileId,
+            sender, window, viewId, profileId, signal: lifetime.signal,
             dispose,
             attach: ({ cols, rows }, legacyDisplay) => {
                 const attach = () => {
@@ -155,6 +160,7 @@ export function installSerialIpc (manager: SessionManager, store: SerialSettings
         }
         views.set(generation, view)
         session.on('output', output)
+        session.on('file-state', fileState)
         session.on('ended', ended)
         sender.once('destroyed', dispose)
         sender.once('render-process-gone', dispose)
@@ -284,5 +290,9 @@ export function installSerialIpc (manager: SessionManager, store: SerialSettings
     listen('disconnect', ({ sender }, { generation }) => {
         ownedView(sender, generation)
         return manager.disconnect(generation)
+    })
+    return (sender: WebContents, generation: string) => ({
+        signal: ownedView(sender, generation).signal,
+        session: manager.get(generation),
     })
 }

@@ -81,6 +81,13 @@ function createViewId (): string {
     return `serial-view-${Date.now()}-${++fallbackViewCounter}`
 }
 
+export interface SerialFileState {
+    generation: string
+    lease: 'idle' | 'acquiring' | 'leased' | 'releasing'
+    transfer: boolean
+    deferredInputBytes: number
+}
+
 class SlowFeedMiddleware extends SessionMiddleware {
     feedFromTerminal (data: Buffer): void {
         for (const byte of data) {
@@ -99,6 +106,15 @@ export class SerialSession extends BaseSession {
     endReason?: string
 
     get canDisconnect (): boolean { return Boolean(this.generation) && !this.disposed }
+    get generationId (): string | undefined { return this.generation }
+
+    get currentBaudrate (): number {
+        const rate = Number(this.profile.options.baudrate)
+        return Number.isFinite(rate) && rate > 0 ? rate : 115200
+    }
+
+    get closed$ (): Observable<void> { return super.closed$ }
+    get fileState$ (): Observable<SerialFileState> { return this.fileState }
     private generation?: string
     private ensureStarted = false
     private disposed = false
@@ -113,6 +129,7 @@ export class SerialSession extends BaseSession {
     get ended$ (): Observable<{ reason: string }> { return this.ended }
     private serviceMessage = new Subject<string>()
     private ended = new Subject<{ reason: string }>()
+    private fileState = new Subject<SerialFileState>()
     private streamProcessor: TerminalStreamProcessor
     private zone: NgZone
     private notifications: NotificationsService
@@ -206,6 +223,7 @@ export class SerialSession extends BaseSession {
         ipcRenderer.on('coport-serial:resized', this.onResized)
         ipcRenderer.on('coport-serial:ended', this.onEnded)
         ipcRenderer.on('coport-serial:view-detached', this.onViewDetached)
+        ipcRenderer.on('coport-serial-fs:state', this.onFileState)
         try {
             const size = this.frontend.terminalSize
             this.desiredSize = size
@@ -352,6 +370,12 @@ export class SerialSession extends BaseSession {
         }
     }
 
+    private onFileState = (_, state: SerialFileState) => {
+        if (state.generation === this.generation && !this.disposed) {
+            this.zone.run(() => this.fileState.next(state))
+        }
+    }
+
     write (data: Buffer): void {
         if ((!this.open && !this.replayingStartupInput) || !this.generation || !data.length) {
             return
@@ -405,11 +429,13 @@ export class SerialSession extends BaseSession {
         ipcRenderer.off('coport-serial:resized', this.onResized)
         ipcRenderer.off('coport-serial:ended', this.onEnded)
         ipcRenderer.off('coport-serial:view-detached', this.onViewDetached)
+        ipcRenderer.off('coport-serial-fs:state', this.onFileState)
         if (this.endReason) {
             this.ended.next({ reason: this.endReason })
         }
         this.ended.complete()
         this.serviceMessage.complete()
+        this.fileState.complete()
         if (deviceLost && !this.open) {
             // BaseSession emits these only after open. A reserved generation
             // can lose its device while waiting for a snapshot.
