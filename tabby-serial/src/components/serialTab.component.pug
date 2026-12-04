@@ -35,7 +35,27 @@ terminal-toolbar([tab]='this')
         )
             strong {{profile.options.baudrate || '—'}}
 
+        span.coport-serial-lease-indicator.badge.bg-warning.text-dark(
+            *ngIf='isFileLeaseBusy',
+            data-testid='serial-file-lease-indicator',
+            title='文件操作占用中，键入将稍后发送'
+        )
+            i.fas.fa-spinner.fa-spin.me-1.flex-shrink-0
+            span.coport-serial-lease-text 文件操作占用中，键入将稍后发送
+            span.ms-1.flex-shrink-0(*ngIf='fileState && fileState.deferredInputBytes > 0', data-testid='serial-deferred-input-bytes') (已暂存 {{fileState.deferredInputBytes}} B)
+
     .serial-actions-group
+        button.btn.btn-sm.btn-link.serial-action-btn(
+            type='button',
+            title='Files',
+            data-testid='serial-files-toggle',
+            data-serial-action='files',
+            (click)='toggleFiles()',
+            *ngIf='hostApp.platform !== Platform.Web && (showFiles || (session && session.open))'
+        )
+            i.far.fa-folder-open.me-1
+            span(translate) Files
+
         button.btn.btn-sm.btn-link.serial-action-btn(
             type='button',
             (click)='disconnect()',
@@ -107,3 +127,16 @@ terminal-toolbar([tab]='this')
             data-serial-action='conflict-replace',
             (click)='replaceActiveSession()'
         ) 断开旧会话并用新参数重连
+
+sftp-panel.coport-serial-files.bg-dark(
+    *ngIf='showFiles',
+    [session]='files',
+    [cwdDetectionAvailable]='null',
+    rootLabel='Files',
+    [stateScope]='fileStateScope',
+    [defaultPath]='defaultFilePath',
+    [path]='null',
+    (pathChange)='remotePath = $event',
+    (closed)='showFiles = false',
+    (click)='$event.stopPropagation()'
+)

@@ -121,3 +121,52 @@
     gap: 6px;
     flex-shrink: 0;
 }
+
+.coport-serial-files {
+    position: absolute;
+    height: 80%;
+    width: 100%;
+    bottom: 0;
+    z-index: 5;
+}
+
+.coport-serial-lease-indicator {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.coport-serial-lease-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+@media (max-width: 440px) {
+    :host > terminal-toolbar {
+        padding: 4px 6px;
+
+        ::ng-deep .content {
+            gap: 2px;
+        }
+
+        ::ng-deep .btn {
+            padding: 2px 3px;
+            font-size: 11px;
+        }
+    }
+
+    .serial-action-btn[data-serial-action='files'] {
+        i {
+            margin-right: 0 !important;
+        }
+
+        span {
+            display: none;
+        }
+    }
+}

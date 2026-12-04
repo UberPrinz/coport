@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/explicit-module-boundary-types */
+import { ipcRenderer } from 'electron'
 import { marker as _ } from '@biesbjerg/ngx-translate-extract-marker'
 import colors from 'ansi-colors'
 import { Component, Injector, Input } from '@angular/core'
@@ -12,15 +13,18 @@ import {
     SplitTabComponent,
     serialProfileIdForPort,
 } from 'tabby-core'
+import { FileBackend, SERIAL_FILE_PANEL_SCOPE } from 'tabby-ssh'
 import { BaseTerminalTabComponent, ConnectableTerminalTabComponent, XTermFrontend } from 'tabby-terminal'
 import {
     BAUD_RATES,
+    SerialFileState,
     SerialIpcError,
     SerialPortInfo,
     SerialProfile,
     SerialReplaceToken,
     SerialSession,
 } from '../api'
+import { createSerialRequestError, openSerialFileSession, SerialFileBackend } from '../serialFileBackend'
 import { SerialService } from '../services/serial.service'
 import {
     canonicalSerialPort,
@@ -52,6 +56,12 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
     session: SerialSession|null = null
     Platform = Platform
     reconnectSnapshot: SerialReconnectSnapshot
+    showFiles = false
+    remotePath = '/'
+    readonly fileStateScope = SERIAL_FILE_PANEL_SCOPE
+    readonly defaultFilePath = '/'
+    fileState: SerialFileState|null = null
+    files = this.createFilePanelSession()
 
     private readonly reconnectController: SerialReconnectController
     private readonly serial: SerialService
@@ -64,6 +74,10 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
     private confirmedNonStandardBauds = new Set<number>()
     private lastTerminalNoticeKey: string | null = null
     private lastLoggedVisualKey: string | null = null
+
+    get isFileLeaseBusy (): boolean {
+        return Boolean(this.fileState && this.fileState.lease !== 'idle')
+    }
 
     constructor (
         injector: Injector,
@@ -208,10 +222,61 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         this.reconnectController.start()
     }
 
+    toggleFiles (): void {
+        this.showFiles = !this.showFiles
+    }
+
+    private isSessionOpen (session: SerialSession | null, generation?: string): boolean {
+        return Boolean(session && session.open && generation && session.generationId === generation)
+    }
+
+    private createFilePanelSession (): { openSFTP: (failedBackend?: FileBackend) => Promise<FileBackend> } {
+        return {
+            openSFTP: async (): Promise<FileBackend> => {
+                const activeSession = this.session
+                const generation = activeSession?.generationId
+                if (!this.isSessionOpen(activeSession, generation) || !activeSession || !generation) {
+                    throw createSerialRequestError({
+                        code: 'channel_lost',
+                        message: 'Serial connection closed',
+                        retryable: false,
+                    })
+                }
+                const invoke = (channel: string, args?: object) => ipcRenderer.invoke(channel, args)
+                const opened = await openSerialFileSession(generation, true, invoke)
+                if (this.session !== activeSession || !this.isSessionOpen(activeSession, generation)) {
+                    throw createSerialRequestError({
+                        code: 'channel_lost',
+                        message: 'Serial connection closed',
+                        retryable: false,
+                    })
+                }
+                return new SerialFileBackend({
+                    generation,
+                    closed$: activeSession.closed$,
+                    baudrate: opened.baudrate,
+                    getBaudrate: () => {
+                        const rate = Number(activeSession.profile.options.baudrate)
+                        return Number.isFinite(rate) && rate > 0 ? rate : opened.baudrate
+                    },
+                    bitsPerByte: opened.bitsPerByte,
+                    showMessageBox: options => this.platform.showMessageBox(options),
+                    invoke,
+                })
+            },
+        }
+    }
+
     protected attachSessionHandlers () {
         this.attachSessionHandler(this.session!.serviceMessage$, msg => {
             void this.write(`\r\n${colors.black.bgWhite(' Serial ')} ${msg}\r\n`)
             this.session?.resize(this.size.columns, this.size.rows)
+        })
+        this.attachSessionHandler(this.session!.fileState$, state => {
+            this.fileState = state
+        })
+        this.attachSessionHandler(this.session!.closed$, () => {
+            this.fileState = null
         })
         super.attachSessionHandlers()
     }
@@ -231,6 +296,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         if (this.activeAttemptSession === endedSession) {
             this.activeAttemptSession = null
         }
+        this.fileState = null
         this.setSession(null)
         this.frontend?.resetTerminalModes()
 
@@ -351,6 +417,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
 
             const oldSession = this.session ?? this.activeAttemptSession
             this.activeAttemptSession = null
+            this.fileState = null
             this.setSession(null)
             if (oldSession) {
                 await oldSession.destroy().catch(() => undefined)
@@ -519,6 +586,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         }, this.frontend as XTermFrontend)
 
         this.activeAttemptSession = session
+        this.fileState = null
         this.setSession(session)
 
         const showSpinner = !this.hasConnectedOnce && context.trigger === 'initial'
@@ -559,10 +627,12 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
             if (session.canonicalPath && this.profile.isBuiltin) {
                 this.setTitle(this.profile.name)
             }
+            this.files = this.createFilePanelSession()
             session.resize(this.size.columns, this.size.rows)
             return { ok: true }
         } catch (error) {
             this.stopSpinner()
+            this.fileState = null
             if (this.activeAttemptSession === session) {
                 this.activeAttemptSession = null
                 if (this.session === session) {
@@ -606,6 +676,9 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
 
     private onReconnectStateChange (snapshot: SerialReconnectSnapshot): void {
         this.reconnectSnapshot = snapshot
+        if (snapshot.state !== 'connected') {
+            this.fileState = null
+        }
         if (this.closing || snapshot.state === 'disposed') {
             return
         }
@@ -762,6 +835,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         this.isDisconnectedByHand = true
         this.currentAttemptId++
         this.stopSpinner()
+        this.fileState = null
         const current = this.session ?? this.activeAttemptSession
         this.reconnectController.markDisconnected('disconnected', 'Disconnected by user')
         if (current?.canDisconnect) {
@@ -794,6 +868,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
     ngOnDestroy (): void {
         this.closing = true
         this.currentAttemptId++
+        this.fileState = null
         this.reconnectController.dispose()
         this.detachSessionHandlers()
         const current = this.session ?? this.activeAttemptSession

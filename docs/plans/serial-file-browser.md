@@ -49,8 +49,8 @@ MVP 由 **M1、M2、M3** 共同构成；**M0** 为已完成的前置预研，不
 | 里程碑 | 当前状态与实际结果 | 起止 commit／证据／交付记录／汇总 MR | 下一动作与负责方 |
 |---|---|---|---|
 | M0 | 已完成准出：P1（50 轮 0 B 泄漏、438/438 与 436/436 完整透传、环境 4/4 一致、看门狗 10.32 s、`/etc` 51.9 ms、`/usr/bin` 364.2 ms）与 P2（随机下载 61.23 / 文本下载 217.09 / 随机原始上传 76.70 KiB/s、0% 重传、零 `0x03` 取消 ≤ 0.83 s）全部 PASS | 证据：[docs/delivery/serial-file-browser-pre-research.md](../delivery/serial-file-browser-pre-research.md)、探针 [scripts/coport/probe/serial_fs_poc.py](../../scripts/coport/probe/serial_fs_poc.py) | 随定版 spec 与 plan 一起提交基线 commit |
-| M1 | 已交付主进程租约、分流、板端协议、文件引擎与 IPC，定向 L0/L1、webpack、ESLint 与白名单通过 | 起点 `2b76432d`，终点为首次加入 [M1 交付记录](../delivery/serial-file-browser-M1.md) 的提交 | 编排方交接 M2 给 `antigravity` |
-| M2 | 待 M1 提交后启动 | 交付记录待建立：`docs/delivery/serial-file-browser-M2.md` | M1 完成后派发 `antigravity`（默认模型）执行 M2 |
+| M1 | 已交付主进程租约、分流、板端协议、文件引擎与 IPC，定向 L0/L1、webpack、ESLint 与白名单通过 | 起点 `2b76432d`，终点 `11b225ed`（[M1 交付记录](../delivery/serial-file-browser-M1.md)） | 已交接 M2 完成 |
+| M2 | 已交付渲染端共享文件面板接入、`serial:shared` 全局作用域、`SerialFileBackend`、> 5 MB 预确认与工具栏租约提示，typings、webpack、ESLint、定向 L0 与白名单通过 | 起点 `11b225ed`，终点为首次加入 [M2 交付记录](../delivery/serial-file-browser-M2.md) 的提交 | 编排方交接 M3 给 `codex`（`gpt-6.2-astra`） |
 | M3 | 待 M2 提交后启动 | 交付记录待建立：`docs/delivery/serial-file-browser-M3.md` | M2 完成后派发 `codex`（`gpt-6.2-astra`）执行 M3 与收尾全量 L0–L3 |
 
-MVP 进展：M0 实机预研已准出，方案与交付计划已定版；M1 主进程已交付，尚缺 M2–M3 工程交付、统一独立审查、G3 真机验收与 G4 汇总 PR。
+MVP 进展：M0 实机预研已准出，方案与交付计划已定版；M1 主进程与 M2 渲染端已交付，尚缺 M3 端到端仿真/实机与收尾门禁、统一独立审查、G3 真机验收与 G4 汇总 PR。

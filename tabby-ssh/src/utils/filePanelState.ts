@@ -4,6 +4,7 @@ export const FILE_PANEL_STATE_VERSION = 1
 export const FILE_PANEL_STATE_IPC_OP = 'coport-file-panel-state:op'
 export const FILE_PANEL_STATE_IPC_CHANGED = 'coport-file-panel-state:changed'
 export const ADB_FILE_PANEL_SCOPE = 'adb:shared'
+export const SERIAL_FILE_PANEL_SCOPE = 'serial:shared'
 export const MAX_RECENT_PATHS = 20
 export const MAX_FAVORITE_PATHS = 50
 export const MAX_SSH_SCOPES = 50
@@ -393,7 +394,7 @@ export class FilePanelStateStore implements FilePanelStateClient {
             return []
         }
         const evictable = sshScopes
-            .filter(([scope]) => scope !== protectedScope && scope !== ADB_FILE_PANEL_SCOPE)
+            .filter(([scope]) => scope !== protectedScope && scope !== ADB_FILE_PANEL_SCOPE && scope !== SERIAL_FILE_PANEL_SCOPE)
             .sort(([aScope, aRec], [bScope, bRec]) => {
                 const diff = aRec.updatedAt - bRec.updatedAt
                 if (diff !== 0) {
@@ -422,7 +423,7 @@ export class FilePanelStateStore implements FilePanelStateClient {
                 return []
             }
             const evictable = sshEntries
-                .filter(entry => entry.scope !== protectedScope && entry.scope !== ADB_FILE_PANEL_SCOPE)
+                .filter(entry => entry.scope !== protectedScope && entry.scope !== ADB_FILE_PANEL_SCOPE && entry.scope !== SERIAL_FILE_PANEL_SCOPE)
                 .sort((a, b) => {
                     const diff = a.updatedAt - b.updatedAt
                     if (diff !== 0) {

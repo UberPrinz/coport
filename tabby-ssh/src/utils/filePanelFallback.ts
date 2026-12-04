@@ -156,6 +156,9 @@ export function isSFTPChannelClosedError (error: unknown): boolean {
     if (isSFTPDirectoryUnavailableError(error)) {
         return false
     }
+    if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'channel_lost') {
+        return true
+    }
     const message = extractErrorMessage(error).trim()
     if (!message) {
         return false

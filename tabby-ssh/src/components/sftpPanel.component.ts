@@ -323,11 +323,11 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             if (this.backend === backend) {
                 this.navigation++
                 this.detachBackend(true)
-                if (!this.destroyed && !this.loadError) {
+                if (!this.destroyed) {
                     this.resetFileLists()
                     this.loadError = {
                         path: this.currentPath,
-                        message: 'SFTP channel closed',
+                        message: backend.closedMessage ?? 'SFTP channel closed',
                     }
                     this.cdr.detectChanges()
                 }
@@ -841,6 +841,7 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         const target = this.path
         let transfers: FileUpload[] = []
         const handled = new Set<FileUpload>()
+        let uploadedAny = false
         try {
             transfers = await this.platform.startUpload({ multiple: true })
             if (!this.isSessionActive(epoch, backend)) {
@@ -849,13 +850,31 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
                 }
                 return
             }
-            await Promise.all(transfers.map(t => this.uploadOne(t, target, request, backend, epoch, handled)))
+            if (backend.sequentialFolderDownload) {
+                for (const transfer of transfers) {
+                    if (!this.isSessionActive(epoch, backend)) {
+                        this.cancelFileUpload(transfer, handled)
+                        continue
+                    }
+                    if (await this.uploadSingleFile(transfer, target, backend, epoch, handled)) {
+                        uploadedAny = true
+                    }
+                }
+                if (uploadedAny && this.isSessionActive(epoch, backend) && request === this.navigation && this.path === target) {
+                    await this.navigate(target)
+                }
+            } else {
+                await Promise.all(transfers.map(t => this.uploadOne(t, target, request, backend, epoch, handled)))
+            }
         } catch (error) {
             for (const transfer of transfers) {
                 this.cancelFileUpload(transfer, handled)
             }
             if (this.isSessionActive(epoch, backend)) {
                 this.notifications.error(extractErrorMessage(error))
+                if (uploadedAny && request === this.navigation && this.path === target) {
+                    void this.navigate(target)
+                }
             }
         }
     }
@@ -907,12 +926,12 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         }
         const handled = new Set<FileUpload>()
         try {
-            await this.uploadDirectoryEntries(transfer, base, resolvedBackend, resolvedEpoch, handled)
+            const mutated = await this.uploadDirectoryEntries(transfer, base, resolvedBackend, resolvedEpoch, handled)
             if (!this.isSessionActive(resolvedEpoch, resolvedBackend)) {
                 this.cancelDirectoryUpload(transfer, handled)
                 return
             }
-            if (resolvedRequest === this.navigation && base === this.path) {
+            if (mutated && resolvedRequest === this.navigation && base === this.path) {
                 await this.navigate(base)
             }
         } catch (error) {
@@ -929,34 +948,74 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         backend: FileBackend,
         epoch: number,
         handled: Set<FileUpload>,
-    ): Promise<void> {
+    ): Promise<boolean> {
         if (!this.isSessionActive(epoch, backend)) {
-            return
+            return false
         }
+        let mutated = false
         for (const child of transfer.getChildrens()) {
             if (!this.isSessionActive(epoch, backend)) {
-                return
+                return mutated
             }
             const target = this.joinChildPath(directory, child.getName())
             if (child instanceof DirectoryUpload) {
                 try {
                     await backend.mkdir(target)
+                    mutated = true
                 } catch {
                     // Intentionally ignoring errors from making duplicate dirs.
                 }
                 if (!this.isSessionActive(epoch, backend)) {
-                    return
+                    return mutated
                 }
-                await this.uploadDirectoryEntries(child, target, backend, epoch, handled)
+                if (await this.uploadDirectoryEntries(child, target, backend, epoch, handled)) {
+                    mutated = true
+                }
             } else {
                 if (shouldSkipQueuedFileUpload(child)) {
                     handled.add(child)
                     continue
                 }
+                if (backend.confirmLargeTransfer) {
+                    const confirmed = await backend.confirmLargeTransfer('upload', child.getName(), child.getSize())
+                    if (!confirmed || !this.isSessionActive(epoch, backend) || shouldSkipQueuedFileUpload(child)) {
+                        this.cancelFileUpload(child, handled)
+                        continue
+                    }
+                }
                 handled.add(child)
                 await backend.upload(target, child)
+                mutated = true
             }
         }
+        return mutated
+    }
+
+    private async uploadSingleFile (
+        transfer: FileUpload,
+        target: string,
+        backend: FileBackend,
+        epoch: number,
+        handled?: Set<FileUpload>,
+    ): Promise<boolean> {
+        if (!this.isSessionActive(epoch, backend)) {
+            this.cancelFileUpload(transfer, handled)
+            return false
+        }
+        if (shouldSkipQueuedFileUpload(transfer)) {
+            handled?.add(transfer)
+            return false
+        }
+        if (backend.confirmLargeTransfer) {
+            const confirmed = await backend.confirmLargeTransfer('upload', transfer.getName(), transfer.getSize())
+            if (!confirmed || !this.isSessionActive(epoch, backend) || shouldSkipQueuedFileUpload(transfer)) {
+                this.cancelFileUpload(transfer, handled)
+                return false
+            }
+        }
+        handled?.add(transfer)
+        await backend.upload(this.joinChildPath(target, transfer.getName()), transfer)
+        return true
     }
 
     async uploadOne (
@@ -971,13 +1030,8 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             this.cancelFileUpload(transfer, handled)
             return
         }
-        if (shouldSkipQueuedFileUpload(transfer)) {
-            handled?.add(transfer)
-            return
-        }
-        handled?.add(transfer)
-        await backend.upload(this.joinChildPath(target, transfer.getName()), transfer)
-        if (this.isSessionActive(epoch, backend) && request === this.navigation && this.path === target) {
+        const uploaded = await this.uploadSingleFile(transfer, target, backend, epoch, handled)
+        if (uploaded && this.isSessionActive(epoch, backend) && request === this.navigation && this.path === target) {
             await this.navigate(target)
         }
     }
@@ -993,6 +1047,12 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             return
         }
         try {
+            if (backend.confirmLargeTransfer) {
+                const confirmed = await backend.confirmLargeTransfer('download', path.basename(itemPath), size)
+                if (!confirmed || !this.isSessionActive(epoch, backend)) {
+                    return
+                }
+            }
             const transfer = await this.platform.startDownload(
                 path.basename(itemPath),
                 mode,
@@ -1039,12 +1099,20 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
                 return
             }
 
-            // Start background size calculation and download simultaneously
-            const sizeCalculationPromise = this.calculateFolderSizeAndUpdate(folder, transfer, backend, epoch)
-            const downloadPromise = this.downloadFolderRecursive(folder, transfer, '', backend, epoch)
-
             try {
-                await Promise.all([sizeCalculationPromise, downloadPromise])
+                if (backend.sequentialFolderDownload) {
+                    await this.calculateFolderSizeAndUpdate(folder, transfer, backend, epoch)
+                    if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
+                        transfer.cancel()
+                        return
+                    }
+                    await this.downloadFolderRecursive(folder, transfer, '', backend, epoch)
+                } else {
+                    // Start background size calculation and download simultaneously
+                    const sizeCalculationPromise = this.calculateFolderSizeAndUpdate(folder, transfer, backend, epoch)
+                    const downloadPromise = this.downloadFolderRecursive(folder, transfer, '', backend, epoch)
+                    await Promise.all([sizeCalculationPromise, downloadPromise])
+                }
                 if (!this.isSessionActive(epoch, backend)) {
                     transfer.cancel()
                     return
@@ -1071,16 +1139,16 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         backend: FileBackend,
         epoch: number,
     ): Promise<number> {
-        if (!this.isSessionActive(epoch, backend)) {
+        if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
             return 0
         }
         let totalSize = 0
         const items = await backend.readdir(folder.fullPath)
-        if (!this.isSessionActive(epoch, backend)) {
+        if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
             return 0
         }
         for (const item of items) {
-            if (!this.isSessionActive(epoch, backend)) {
+            if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
                 return totalSize
             }
             if (item.isDirectory) {
@@ -1100,11 +1168,11 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         backend: FileBackend,
         epoch: number,
     ): Promise<void> {
-        if (!this.isSessionActive(epoch, backend)) {
+        if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
             throw new Error('Download cancelled')
         }
         const items = await backend.readdir(folder.fullPath)
-        if (!this.isSessionActive(epoch, backend)) {
+        if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
             throw new Error('Download cancelled')
         }
 
@@ -1118,11 +1186,21 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             transfer.setStatus(itemRelativePath)
             if (item.isDirectory) {
                 await transfer.createDirectory(itemRelativePath)
-                if (!this.isSessionActive(epoch, backend)) {
+                if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
                     throw new Error('Download cancelled')
                 }
                 await this.downloadFolderRecursive(item, transfer, itemRelativePath, backend, epoch)
             } else {
+                if (backend.confirmLargeTransfer) {
+                    const confirmed = await backend.confirmLargeTransfer('download', itemRelativePath, item.size)
+                    if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
+                        throw new Error('Download cancelled')
+                    }
+                    if (!confirmed) {
+                        transfer.setTotalSize(Math.max(0, transfer.getTotalSize() - item.size))
+                        continue
+                    }
+                }
                 const fileDownload = await transfer.createFile(
                     itemRelativePath,
                     this.getDownloadMode(item),

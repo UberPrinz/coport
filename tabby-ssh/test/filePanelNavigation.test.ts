@@ -7,6 +7,7 @@ import { performance } from 'node:perf_hooks'
 import { describe, it } from 'node:test'
 import {
     ADB_FILE_PANEL_SCOPE,
+    SERIAL_FILE_PANEL_SCOPE,
     FILE_PANEL_STATE_IPC_CHANGED,
     FILE_PANEL_STATE_IPC_OP,
     FILE_PANEL_STATE_STORAGE_KEY,
@@ -520,6 +521,84 @@ describe('filePanelState', () => {
             rmSync(tempDir, { recursive: true, force: true })
         }
     })
+
+    it('preserves global serial:shared scope with 20/50 caps, adb-like normalization, and zero LRU eviction beyond 50 SSH scopes', () => {
+        assert.equal(SERIAL_FILE_PANEL_SCOPE, 'serial:shared')
+
+        const { storage, map } = createMemoryStorage()
+        const store = new FilePanelStateStore(storage)
+
+        // Normalization matches adb:shared (collapses .. segments) and isolates from adb/ssh scopes.
+        store.recordVisit(SERIAL_FILE_PANEL_SCOPE, '/etc/init.d/../rc.local/', 1)
+        store.addFavorite(SERIAL_FILE_PANEL_SCOPE, '/var/log/syslog/../messages/', 2)
+        store.recordVisit(ADB_FILE_PANEL_SCOPE, '/data/local/tmp', 3)
+        assert.equal(store.getLastPath(SERIAL_FILE_PANEL_SCOPE), '/etc/rc.local')
+        assert.deepEqual(store.getFavorites(SERIAL_FILE_PANEL_SCOPE), ['/var/log/messages'])
+        assert.equal(store.getLastPath(ADB_FILE_PANEL_SCOPE), '/data/local/tmp')
+        assert.ok(map.has(getFilePanelScopeStorageKey(SERIAL_FILE_PANEL_SCOPE)))
+
+        // Enforces 20 recent cap and 50 favorites cap with case-sensitive dedupe.
+        for (let i = 1; i <= 25; i++) {
+            store.recordVisit(SERIAL_FILE_PANEL_SCOPE, `/serial-recent-${i}/`, 10 + i)
+        }
+        store.recordVisit(SERIAL_FILE_PANEL_SCOPE, '/Serial-Recent-25', 40)
+        const recent = store.getRecent(SERIAL_FILE_PANEL_SCOPE)
+        assert.equal(recent.length, MAX_RECENT_PATHS)
+        assert.equal(recent[0], '/Serial-Recent-25')
+        assert.equal(recent[1], '/serial-recent-25')
+        assert.ok(!recent.includes('/serial-recent-1'))
+
+        for (let i = 1; i <= 55; i++) {
+            store.addFavorite(SERIAL_FILE_PANEL_SCOPE, `/serial-fav-${i}`, 50 + i)
+        }
+        const favorites = store.getFavorites(SERIAL_FILE_PANEL_SCOPE)
+        assert.equal(favorites.length, MAX_FAVORITE_PATHS)
+        assert.equal(favorites[0], '/serial-fav-55')
+        assert.equal(favorites[MAX_FAVORITE_PATHS - 1], '/serial-fav-6')
+        assert.ok(!favorites.includes('/serial-fav-1'))
+
+        // Adding > 50 SSH scopes must evict oldest SSH scopes only and never evict serial:shared.
+        for (let i = 1; i <= 60; i++) {
+            store.recordVisit(createSSHFilePanelScope('root', `board-${i}`, 22), `/srv/${i}`, 1000 + i)
+        }
+        const snapshot = store.getSnapshot()
+        const sshScopes = Object.keys(snapshot.scopes).filter(key => key.startsWith('ssh:'))
+        assert.equal(sshScopes.length, MAX_SSH_SCOPES)
+        assert.equal(store.getLastPath(SERIAL_FILE_PANEL_SCOPE), '/Serial-Recent-25')
+        assert.equal(store.getFavorites(SERIAL_FILE_PANEL_SCOPE).length, MAX_FAVORITE_PATHS)
+        assert.equal(store.getLastPath(ADB_FILE_PANEL_SCOPE), '/data/local/tmp')
+
+        // Memory-only store (fallback path) also never evicts serial:shared.
+        const memoryStore = new FilePanelStateStore(null)
+        memoryStore.recordVisit(SERIAL_FILE_PANEL_SCOPE, '/opt/serial', 1)
+        for (let i = 1; i <= 55; i++) {
+            memoryStore.recordVisit(createSSHFilePanelScope('root', `mem-${i}`, 22), `/m/${i}`, 100 + i)
+        }
+        assert.equal(memoryStore.getLastPath(SERIAL_FILE_PANEL_SCOPE), '/opt/serial')
+
+        // Production coordinator persists serial:shared across restart and never includes it in evictedScopes.
+        const tempDir = mkdtempSync(join(tmpdir(), 'coport-serial-scope-'))
+        const filePath = join(tempDir, 'coport-file-panel-state.json')
+        try {
+            const coordinator = createFilePanelStateCoordinator({ filePath })
+            assert.equal(coordinator.handleOp({ op: 'recordVisit', scope: SERIAL_FILE_PANEL_SCOPE, path: '/etc' }).ok, true)
+            assert.equal(coordinator.handleOp({ op: 'addFavorite', scope: SERIAL_FILE_PANEL_SCOPE, path: '/usr/bin' }).ok, true)
+            for (let i = 1; i <= 55; i++) {
+                const resp = coordinator.handleOp({
+                    op: 'recordVisit',
+                    scope: createSSHFilePanelScope('dev', `ssh-${i}`, 22),
+                    path: `/home/${i}`,
+                })
+                assert.equal(resp.ok, true)
+                assert.ok(!(resp.evictedScopes ?? []).includes(SERIAL_FILE_PANEL_SCOPE))
+            }
+            const reloaded = createFilePanelStateCoordinator({ filePath })
+            assert.equal(reloaded.store.getLastPath(SERIAL_FILE_PANEL_SCOPE), '/etc')
+            assert.deepEqual(reloaded.store.getFavorites(SERIAL_FILE_PANEL_SCOPE), ['/usr/bin'])
+        } finally {
+            rmSync(tempDir, { recursive: true, force: true })
+        }
+    })
 })
 
 describe('filePanelFallback', () => {
@@ -678,6 +757,12 @@ describe('filePanelFallback', () => {
         assert.equal(isSFTPChannelClosedError(new Error('Request timed out')), false)
         assert.equal(isTransientConnectionError(new Error('Request timed out')), true)
         assert.equal(isSFTPChannelClosedError(new Error('SFTP channel closed')), true)
+        assert.equal(isSFTPChannelClosedError(new Error('Serial connection closed')), true)
+        assert.equal(isSFTPChannelClosedError(Object.assign(new Error('Serial view is not attached to this window'), { code: 'channel_lost' })), true)
+        assert.equal(isSFTPChannelClosedError(Object.assign(new Error('Serial shell is busy (AI command in progress)'), { code: 'busy', reason: 'ai_executing' })), false)
+        assert.equal(isTransientConnectionError(Object.assign(new Error('Serial shell is busy (AI command in progress)'), { code: 'busy', reason: 'ai_executing' })), false)
+        assert.equal(isSFTPChannelClosedError(Object.assign(new Error('Serial shell is not ready (helper initialization failed)'), { code: 'not_ready', reason: 'bootstrap_failed' })), false)
+        assert.equal(isTransientConnectionError(Object.assign(new Error('Serial shell is not ready (helper initialization failed)'), { code: 'not_ready', reason: 'bootstrap_failed' })), false)
         assert.equal(isSFTPChannelClosedError(new Error('UnexpectedEof')), true)
         assert.equal(isSFTPChannelClosedError(new Error('broken pipe')), true)
         assert.equal(isSFTPChannelClosedError(new Error('disconnected')), true)
