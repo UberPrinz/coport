@@ -82,7 +82,7 @@ jobs:
     - name: Test Coport main-process units
       run: |
         node scripts/coport/sim/build-fixtures.mjs
-        node --test scripts/coport/sim/serial-arbitration.test.cjs scripts/coport/sim/mcp-peer-uid.test.cjs
+        node --test scripts/coport/sim/serial-arbitration.test.cjs scripts/coport/sim/mcp-peer-uid.test.cjs scripts/coport/sim/serial-fs-protocol.test.cjs scripts/coport/sim/serial-fs-demux.test.cjs scripts/coport/sim/serial-fs-mcp.test.cjs
 
     - name: Test Coport Finder workflows with plutil
       run: node --experimental-strip-types --test scripts/coport/sim/local-folder-shell.test.mjs
