@@ -4,14 +4,14 @@
 
 | 上游文件 | Coport 改动 |
 |---|---|
-| `app/lib/index.ts` | 注册主进程串口、ADB 与文件面板状态 IPC、MCP host 及安全退出流程，处理后台启动和隔离数据目录，避免隔离启动改写宿主协议注册；合并 Finder 路径并在首窗或后台唤醒后投递目录命令 |
+| `app/lib/index.ts` | 注册主进程串口、ADB 与文件面板状态 IPC、MCP host 及安全退出流程，注入设备串口参数账本，处理后台启动和隔离数据目录，避免隔离启动改写宿主协议注册；合并 Finder 路径并在首窗或后台唤醒后投递目录命令 |
 | `app/lib/app.ts`、`app/lib/window.ts`、`tabby-electron/src/services/hostApp.service.ts` | 菜单、托盘和窗口使用打包后的名称。移除主进程自动更新器。目录投递等待渲染器就绪和处理回执，跳过关窗中的窗口并在投递中断时重选。主窗口主 frame 可触发 Shell 集成变更广播 |
 | `app/lib/cli.ts`、`app/lib/urlHandler.ts`、`app/lib/yargs.d.ts` | 支持多目录 `open` 与 `--split` / `--new-tab`，保留 `--` 之后的字面路径和旧目录 URL |
 | `app/lib/coport/openPathQueue.ts`、`app/lib/coport/localDirectoryService.ts`、`app/lib/coport/localDirectoryIpc.ts` | 外部路径批处理、目录解析与 Downloads 扫描均采用有界并发。含 `..` 的路径保留文件系统遍历语义。IPC 校验主窗口和主 frame |
 | `app/lib/sentry.ts` | 保留构建和 preload 入口，移除 Sentry 初始化 |
 | `app/package.json` | 为 Electron 声明产品名，加入 headless、serialize 与锁定的 MCP SDK 1.29.0 |
 | `app/yarn.lock` | Yarn 生成的 headless、serialize、MCP SDK 及其传递依赖锁项 |
-| `app/webpack.config.main.mjs` | 从 app 包解析 serialport 和 MCP SDK，外部加载 FIONREAD、getpeereid 与 socket EOF 探测共用的 Node-API 模块 |
+| `app/webpack.config.main.mjs` | 从 app 包解析 serialport 和 MCP SDK，外部加载 DarwinPortBinding 和串口打开、改速、FIONREAD、getpeereid 与 socket EOF 探测共用的 Node-API 模块 |
 | `build/mac/icon.icns`、`electron-builder.yml` | 更换为 Coport 图标、产品名、bundle ID 与 macOS 产物名称。将 Node-API 模块从 asar 解包，将 Swift shim 放在 Contents/MacOS。ad-hoc 模式关闭 hardened runtime，移除 ElectronTeamID；将 Coport 注册为 `public.folder` 的候选查看器 |
 | `package.json` | 在 macOS 构建时编译 Coport 的原生组件，提供 `coport:install` 本机安装入口，并声明跨平台 workflow 验证依赖 |
 | `.github/workflows/build.yml`、`.github/workflows/docs.yml`、`.github/workflows/release.yml` | 将 CI 收敛为 Lint 与 macOS arm64 ad-hoc 签名构建，接入白名单与 Coport 单测，在 `v*` tag 时发布 GitHub Release；停用上游自动文档部署与旧版空草稿发布 |

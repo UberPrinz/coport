@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto'
+import { listSerialPorts } from './serialDevice'
+import { SerialSettingsStore } from './serialSettingsStore'
 import { BrowserWindow, ipcMain, IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron'
 import { SERIAL_BUDGET, SerialFailure } from './serialHub'
 import { SessionManager, SerialSession, TerminalSize, SerialConfig } from './sessionManager'
@@ -16,16 +19,19 @@ function terminalSize ({ cols, rows }: TerminalSize): TerminalSize {
 }
 
 interface View {
+    viewId: string
     window: BrowserWindow
     sender: WebContents
     profileId?: string
-    dispose: () => void
+    dispose: () => Promise<void>
     attach: (size: TerminalSize, legacyDisplay?: boolean) => Promise<ReturnType<SerialSession['snapshot']>>
     resize: (size: TerminalSize) => Promise<void>
 }
 
-export function installSerialIpc (manager: SessionManager): void {
+export function installSerialIpc (manager: SessionManager, store: SerialSettingsStore): void {
     const views = new Map<string, View>()
+
+    const pendingViews = new Map<string, { sender: WebContents, cancelled: boolean }>()
 
     function listen (action: string, handler: (event: IpcMainInvokeEvent, args: any) => unknown): void {
         ipcMain.handle(`coport-serial:${action}`, async (event, args) => {
@@ -38,7 +44,8 @@ export function installSerialIpc (manager: SessionManager): void {
                 if (error instanceof SerialFailure) {
                     return { ok: false, error: {
                         code: error.code, message: error.message,
-                        retryable: ['port_busy', 'busy', 'queue_full', 'timeout'].includes(error.code),
+                        retryable: ['device_not_found', 'port_busy', 'busy', 'queue_full', 'timeout'].includes(error.code),
+                        ...(error.conflict ? { conflict: error.conflict } : {}),
                         ...(error.active ? { active: activeParameters(error.active as SerialConfig) } : {}),
                     } }
                 }
@@ -48,7 +55,7 @@ export function installSerialIpc (manager: SessionManager): void {
         })
     }
 
-    function reserveView (session: SerialSession, sender: WebContents, window: BrowserWindow, profileId?: string): void {
+    function reserveView (session: SerialSession, sender: WebContents, window: BrowserWindow, viewId: string, token: symbol, profileId?: string): void {
         const generation = session.generation
         const lifetime = new AbortController()
         const pending = new Map<number, number>()
@@ -105,6 +112,9 @@ export function installSerialIpc (manager: SessionManager): void {
             }
         }
         const dispose = () => {
+            if (lifetime.signal.aborted) {
+                return Promise.resolve()
+            }
             lifetime.abort()
             if (views.get(generation) === view) {
                 views.delete(generation)
@@ -115,9 +125,10 @@ export function installSerialIpc (manager: SessionManager): void {
             sender.off('render-process-gone', dispose)
             sender.off('did-start-navigation', navigation)
             ipcMain.off('coport-serial:ack', onAck)
+            return manager.release(generation, token).catch(console.error)
         }
         view = {
-            sender, window, profileId,
+            sender, window, viewId, profileId,
             dispose,
             attach: ({ cols, rows }, legacyDisplay) => {
                 const attach = () => {
@@ -152,32 +163,82 @@ export function installSerialIpc (manager: SessionManager): void {
     }
 
     const ensureView = (terminalReplies: boolean) => async (
-        { sender }: IpcMainInvokeEvent, { config, reveal, windowId, profileId, cols, rows },
+        { sender }: IpcMainInvokeEvent, { config, reveal, windowId, profileId, cols, rows, viewId = randomUUID(), replace },
     ) => {
         const window = BrowserWindow.fromWebContents(sender)!
         if (typeof reveal !== 'boolean' || (reveal && windowId !== window.id)) {
             throw new SerialFailure('invalid_argument', 'Reveal requires the caller window ID')
         }
         const savedProfile = reveal && typeof profileId === 'string' && profileId ? profileId : undefined
-        const { session, reused } = await manager.ensure(config, terminalReplies, savedProfile, reveal ? terminalSize({ cols, rows }) : undefined)
-        const generation = session.generation
-        if (reveal && !sender.isDestroyed()) {
+        if (typeof viewId !== 'string' || viewId.length === 0 || pendingViews.has(viewId) ||
+            [...views.values()].some(view => view.viewId === viewId)) {
+            throw new SerialFailure('invalid_argument', 'Expected a unique view ID')
+        }
+        if (replace !== undefined && (!reveal || !replace || typeof replace.generation !== 'string' ||
+            !Number.isSafeInteger(replace.configRevision) || replace.configRevision < 1)) {
+            throw new SerialFailure('invalid_argument', 'Invalid replacement token')
+        }
+        const size = reveal ? terminalSize({ cols, rows }) : undefined
+        const token = Symbol('ui')
+        const pending = { sender, cancelled: false }
+        const cancel = () => { pending.cancelled = true }
+        const navigation = (_event: unknown, _url: string, inPlace: boolean, mainFrame: boolean) => {
+            if (mainFrame && !inPlace) {
+                cancel()
+            }
+        }
+        pendingViews.set(viewId, pending)
+        sender.once('destroyed', cancel)
+        sender.once('render-process-gone', cancel)
+        sender.on('did-start-navigation', navigation)
+        const start = Date.now()
+        try {
+            const { session, reused } = await manager.ensure(config, terminalReplies, savedProfile, size,
+                reveal ? { token, kind: 'ui' } : undefined, replace, viewId)
+            const generation = session.generation
+            const result = { generation, reused, canonicalPath: session.path, configRevision: session.configRevision }
+            if (pending.cancelled || sender.isDestroyed()) {
+                await manager.release(generation, token)
+                console.info('coport: cancelled serial view', { viewId, generation, lateCancel: true,
+                    closed: !session.hub.connected, ms: Date.now() - start })
+                throw new SerialFailure('channel_lost', 'Serial view was detached')
+            }
+            if (!reveal) {
+                return result
+            }
             const existing = views.get(generation)
             if (existing && !existing.window.isDestroyed()) {
+                await manager.release(generation, token)
                 if (existing.window.isMinimized()) {
                     existing.window.restore()
                 }
                 existing.window.show()
                 existing.window.focus()
                 existing.sender.send('coport-serial:focus', { generation })
-                return { generation, reused, focus: { windowId: existing.window.id, tabId: generation } }
+                await store.save({ ...session.config, port: session.path })
+                return { ...result, focus: { windowId: existing.window.id, tabId: generation } }
             }
             session.setTerminalReplies(terminalReplies)
-            reserveView(session, sender, window, savedProfile)
-            return { generation, reused, activeBaudrate: session.config.baudrate }
+            reserveView(session, sender, window, viewId, token, savedProfile)
+            await store.save({ ...session.config, port: session.path })
+            if (views.get(generation)?.viewId !== viewId) {
+                throw new SerialFailure('channel_lost', 'Serial view was detached')
+            }
+            return { ...result, activeBaudrate: session.config.baudrate }
+        } finally {
+            pendingViews.delete(viewId)
+            sender.off('destroyed', cancel)
+            sender.off('render-process-gone', cancel)
+            sender.off('did-start-navigation', navigation)
         }
-        return { generation, reused }
     }
+    listen('list-ports', async () => ({ ports: await listSerialPorts(), activeSessions: manager.listSessions() }))
+    listen('get-prefs', (_event, { port }) => {
+        if (port !== undefined && (typeof port !== 'string' || !port)) {
+            throw new SerialFailure('invalid_argument', 'Invalid port')
+        }
+        return store.get(port)
+    })
     listen('ensure', ensureView(true))
     // Hex monitoring still parses authoritative history, without replying to bytes as terminal queries.
     listen('ensure-hex-view', ensureView(false))
@@ -202,15 +263,23 @@ export function installSerialIpc (manager: SessionManager): void {
         }
         return { queued: manager.get(generation).hub.enqueue(Buffer.from(bytes), 'human') }
     })
-    listen('detach', ({ sender }, { generation }) => {
-        const view = views.get(generation)
-        if (view?.sender === sender) {
-            view.dispose()
+    listen('detach', async ({ sender }, { generation, viewId }) => {
+        if (!generation && !viewId) {
+            throw new SerialFailure('invalid_argument', 'Expected generation or view ID')
         }
+        const pending = pendingViews.get(viewId)
+        if (pending?.sender === sender) {
+            pending.cancelled = true
+        }
+        const view = generation ? views.get(generation) : [...views.values()].find(item => item.viewId === viewId)
+        if (view?.sender === sender && (!viewId || view.viewId === viewId)) {
+            await view.dispose()
+        }
+        return null
     })
     listen('update-baudrate', ({ sender }, { generation, baudrate }) => {
         const view = ownedView(sender, generation)
-        return manager.get(generation).changeBaudRate(baudrate, view.profileId)
+        return manager.get(generation).changeBaudRate(baudrate, view.profileId, config => store.save(config))
     })
     listen('disconnect', ({ sender }, { generation }) => {
         ownedView(sender, generation)

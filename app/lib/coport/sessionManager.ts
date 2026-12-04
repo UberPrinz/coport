@@ -3,9 +3,15 @@ import { access, realpath, stat } from 'node:fs/promises'
 import { performance } from 'node:perf_hooks'
 import { EventEmitter } from 'node:events'
 import { HeadlessTerminal } from './headlessTerminal'
-import { openDevice, SerialDevice } from './serialDevice'
+import { basename } from 'node:path'
+import { canonicalDarwinPort, openDevice, SerialDevice, serialFailure } from './serialDevice'
 import { SERIAL_BUDGET, SerialFailure, SerialHub } from './serialHub'
 import { SerialExec } from './serialExec'
+
+export { canonicalDarwinPort } from './serialDevice'
+
+interface Holder { token: symbol, kind: 'ui' | 'mcp' }
+interface Replacement { generation: string, configRevision: number }
 
 export interface SerialConfig {
     port: string
@@ -52,13 +58,23 @@ export async function darwinCalloutPath (
     return resolved
 }
 
-async function identifyDevice (port: string): Promise<{ path: string, identity: bigint }> {
-    const path = await darwinCalloutPath(await realpath(port))
-    const info = await stat(path, { bigint: true })
-    if (!info.isCharacterDevice()) {
-        throw new Error('Not a character device')
+export async function identifyDevice (port: string, resolve = realpath): Promise<{ path: string, identity: bigint }> {
+    try {
+        const callout = canonicalDarwinPort(port)
+        const path = process.platform === 'darwin' && callout !== port
+            ? await resolve(callout).catch(async () => darwinCalloutPath(await resolve(port)))
+            : await darwinCalloutPath(await resolve(port))
+        const info = await stat(path, { bigint: true })
+        if (!info.isCharacterDevice()) {
+            throw new SerialFailure('invalid_argument', 'Not a character device')
+        }
+        return { path, identity: info.rdev }
+    } catch (error) {
+        if (error instanceof SerialFailure) {
+            throw error
+        }
+        throw serialFailure(error)
     }
-    return { path, identity: info.rdev }
 }
 
 function timeoutError (): SerialFailure {
@@ -70,6 +86,9 @@ function channelLost (): SerialFailure {
 }
 
 export class SerialSession extends EventEmitter {
+    readonly holders = new Map<symbol, Holder['kind']>()
+    trackedHolders = false
+    configRevision = 1
     readonly generation = randomUUID()
     readonly hub: SerialHub
     readonly terminal: HeadlessTerminal
@@ -77,7 +96,7 @@ export class SerialSession extends EventEmitter {
     private buffer = Buffer.allocUnsafe(16384)
     private parsing?: Promise<void>
     private ending?: Promise<void>
-    private settingsUpdate?: Promise<void>
+    private settingsUpdate?: Promise<unknown>
     private profileBaudOverride?: { id: string, original: number }
     private seq = 0
     private replies: Buffer[] = []
@@ -299,6 +318,8 @@ export class SerialSession extends EventEmitter {
         return { snapshot: this.terminal.snapshot(), seq: this.seq }
     }
 
+    get updatingSettings (): boolean { return !!this.settingsUpdate }
+
     async waitForSettings (): Promise<void> {
         await this.settingsUpdate?.catch(() => undefined)
     }
@@ -308,7 +329,9 @@ export class SerialSession extends EventEmitter {
         return override && override.id === profileId && override.original === requested ? this.config.baudrate : requested
     }
 
-    async changeBaudRate (baudrate: number, profileId?: string): Promise<void> {
+    async changeBaudRate (
+        baudrate: number, profileId?: string, persist?: (config: SerialConfig) => Promise<boolean>,
+    ): Promise<{ baudrate: number, configRevision: number, persisted: boolean }> {
         const next = serialConfig({ ...this.config, baudrate })
         const previous = this.settingsUpdate
         const update = (async () => {
@@ -316,9 +339,15 @@ export class SerialSession extends EventEmitter {
             if (!this.hub.connected) {
                 throw channelLost()
             }
+            if (this.hub.hasPendingWrites) {
+                throw new SerialFailure('busy', 'Serial output is pending')
+            }
             try {
                 await this.device.setBaudRate(next.baudrate)
             } catch (error) {
+                if (error instanceof SerialFailure) {
+                    throw error
+                }
                 throw new SerialFailure('invalid_argument', error.message)
             }
             if (profileId && this.profileBaudOverride?.id !== profileId) {
@@ -327,10 +356,12 @@ export class SerialSession extends EventEmitter {
                 this.profileBaudOverride = undefined
             }
             this.config.baudrate = next.baudrate
+            const configRevision = ++this.configRevision
+            return { baudrate, configRevision, persisted: await persist?.({ ...this.config, port: this.path }) ?? false }
         })()
         this.settingsUpdate = update
         try {
-            await update
+            return await update
         } finally {
             if (this.settingsUpdate === update) {
                 this.settingsUpdate = undefined
@@ -358,15 +389,17 @@ export class SessionManager {
     private sessions = new Map<bigint, SerialSession>()
     private opening = new Map<bigint, Promise<SerialSession>>()
     private closing = new Map<bigint, Promise<void>>()
+    private admission = new Map<bigint, Promise<unknown>>()
     private stopping = false
     private resolutionOrder = Promise.resolve()
 
     constructor (
-        private open = openDevice, private openTimeout = 15000, private identify = identifyDevice,
+        private open = openDevice, private openTimeout = 15000, private identify: (port: string) => Promise<{ path: string, identity: bigint }> = identifyDevice,
     ) {}
 
     async ensure (
         input: Partial<SerialConfig>, terminalReplies = true, profileId?: string, size?: TerminalSize,
+        holder?: Holder, replace?: Replacement, viewId?: string,
     ): Promise<{ session: SerialSession, reused: boolean }> {
         const deadline = performance.now() + this.openTimeout
         if (this.stopping) {
@@ -381,13 +414,38 @@ export class SessionManager {
         const request = async () => {
             const resolution = this.identify(config.port).catch(error => {
                 this.checkDeadline(deadline)
+                if (error instanceof SerialFailure) {
+                    throw error
+                }
+                if (error.code) {
+                    throw serialFailure(error)
+                }
                 throw new SerialFailure('invalid_argument', `Cannot use serial device ${config.port}: ${error.message}`)
             })
             const [{ path, identity }] = await Promise.all([resolution, previous])
             this.checkDeadline(deadline)
-            const session = this.ensureDevice(identity, path, config, deadline, terminalReplies, profileId, size)
+            const prior = this.admission.get(identity)
+            const opening = this.opening.get(identity)
+            const admit = async () => {
+                // Concurrent aliases share even a failed physical open.
+                if (prior) {
+                    await prior.catch(() => undefined)
+                }
+                if (opening) {
+                    await opening
+                }
+                return this.ensureDevice(identity, path, config, deadline, terminalReplies, profileId, size, holder, replace, viewId)
+            }
+            const pending = admit()
+            this.admission.set(identity, pending)
             slot.release?.()
-            return session
+            try {
+                return await pending
+            } finally {
+                if (this.admission.get(identity) === pending) {
+                    this.admission.delete(identity)
+                }
+            }
         }
         let timer: ReturnType<typeof setTimeout> | undefined = undefined
         try {
@@ -405,25 +463,43 @@ export class SessionManager {
 
     private async ensureDevice (
         identity: bigint, path: string, config: SerialConfig, deadline: number, terminalReplies: boolean,
-        profileId?: string, size?: TerminalSize,
+        profileId?: string, size?: TerminalSize, holder?: Holder, replace?: Replacement, viewId?: string,
     ) {
-        await this.closing.get(identity)
+        if (this.closing.has(identity)) {
+            await this.closing.get(identity)
+        }
         this.checkDeadline(deadline)
-        const existing = this.sessions.get(identity) ?? this.opening.get(identity)
-        if (existing) {
-            const session = await existing
-            await session.waitForSettings()
+        const session = this.sessions.get(identity)
+        if (session) {
+            while (session.updatingSettings) {
+                await session.waitForSettings()
+            }
             this.checkDeadline(deadline)
             const { port, ...active } = session.config
             const { port: requestedPort, ...requested } = config
             requested.baudrate = session.effectiveBaudRate(requested.baudrate, profileId)
-            if (JSON.stringify(active) !== JSON.stringify(requested)) {
-                throw new SerialFailure('config_conflict', `Active serial configuration on ${port} conflicts with ${requestedPort}`, session.config)
+            const stale = !!replace && (replace.generation !== session.generation || replace.configRevision !== session.configRevision)
+            if (stale || (!replace && JSON.stringify(active) !== JSON.stringify(requested))) {
+                const conflict = this.conflictInfo(session)
+                console.warn('coport: serial conflict', { viewId, targetGeneration: replace?.generation ?? session.generation,
+                    expectedRevision: replace?.configRevision, actualRevision: session.configRevision,
+                    activeBaudrate: active.baudrate, requestedBaudrate: requested.baudrate, result: stale ? 'stale_conflict' : 'conflict' })
+                throw new SerialFailure('config_conflict', `Active serial configuration on ${port} conflicts with ${requestedPort}`, { ...session.config }, conflict)
             }
             if (!session.hub.connected) {
                 throw channelLost()
             }
-            return { session, reused: true }
+            if (!replace) {
+                this.acquire(session, holder)
+                return { session, reused: true }
+            }
+            console.info('coport: replacing serial session', { viewId, targetGeneration: session.generation,
+                expectedRevision: replace.configRevision, actualRevision: session.configRevision,
+                activeBaudrate: active.baudrate, requestedBaudrate: requested.baudrate, result: 'replaced' })
+            await this.end(identity, 'disconnected')
+            this.checkDeadline(deadline)
+        } else if (replace) {
+            throw new SerialFailure('channel_lost', 'Session selected for replacement has ended')
         }
         if (new Set([...this.sessions.keys(), ...this.opening.keys()]).size >= 16) {
             throw new SerialFailure('queue_full', 'Shared serial queue is full')
@@ -431,7 +507,9 @@ export class SessionManager {
         const opening = this.openSession(identity, path, config, deadline, terminalReplies, size)
         this.opening.set(identity, opening)
         try {
-            return { session: await opening, reused: false }
+            const opened = await opening
+            this.acquire(opened, holder)
+            return { session: opened, reused: false }
         } finally {
             this.opening.delete(identity)
         }
@@ -454,13 +532,21 @@ export class SessionManager {
             device = await this.open(path, identity, config)
         } catch (error) {
             this.checkDeadline(deadline)
-            // The native binding includes strerror in the message but omits errno.
-            if (['EBUSY', 'EACCES', 'EWOULDBLOCK'].includes(error.code) ||
-                /^Error .+ Cannot lock port$|^Error: (Resource busy|Permission denied|Resource temporarily unavailable), cannot open /.test(error.message)) {
+            if (error instanceof SerialFailure) {
+                throw error
+            }
+            if (error.code || error.errno) {
+                throw serialFailure(error)
+            }
+            // Older third-party bindings only include strerror in the message.
+            if (error.message?.startsWith('Error: Permission denied, cannot open ')) {
+                throw new SerialFailure('permission_denied', error.message)
+            }
+            if (/^Error .+ Cannot lock port$|^Error: (Resource busy|Resource temporarily unavailable), cannot open /.test(error.message)) {
                 throw new SerialFailure('port_busy', error.message)
             }
-            if (error.code === 'ENOENT' || error.message?.startsWith('Error: No such file or directory, cannot open ')) {
-                throw new SerialFailure('invalid_argument', error.message)
+            if (error.message?.startsWith('Error: No such file or directory, cannot open ')) {
+                throw new SerialFailure('device_not_found', error.message)
             }
             throw error
         }
@@ -478,6 +564,52 @@ export class SessionManager {
             this.sessions.delete(identity)
             await (session ? session.close('device_lost') : device.close())
             throw error
+        }
+    }
+
+    private conflictInfo (session: SerialSession) {
+        const refs = [...session.holders.values()]
+        return { generation: session.generation, configRevision: session.configRevision,
+            uiAttached: refs.includes('ui'), mcpRefs: refs.filter(kind => kind === 'mcp').length }
+    }
+
+    listSessions (): { generation: string, configRevision: number, uiAttached: boolean, mcpRefs: number,
+        path: string, canonicalPath: string, config: SerialConfig }[] {
+        return [...this.sessions.values()].map(session => ({ ...this.conflictInfo(session), path: session.path,
+            canonicalPath: session.path, config: { ...session.config, port: session.path } }))
+    }
+
+    private logRefs (session: SerialSession, action: string, closing: boolean, holderKind?: Holder['kind']): void {
+        const refs = [...session.holders.values()]
+        console.info('coport: serial references', { generation: session.generation, port: basename(session.path),
+            action, holderKind, uiRefs: refs.filter(kind => kind === 'ui').length,
+            mcpRefs: refs.filter(kind => kind === 'mcp').length, closing })
+    }
+
+    private acquire (session: SerialSession, holder?: Holder): void {
+        if (!holder || session.holders.has(holder.token)) {
+            return
+        }
+        session.trackedHolders = true
+        session.holders.set(holder.token, holder.kind)
+        this.logRefs(session, 'acquire', false, holder.kind)
+    }
+
+    async release (generation: string, token: symbol): Promise<void> {
+        for (const [identity, session] of this.sessions) {
+            if (session.generation !== generation) {
+                continue
+            }
+            const kind = session.holders.get(token)
+            if (!session.holders.delete(token)) {
+                return
+            }
+            const closing = session.trackedHolders && !session.holders.size
+            this.logRefs(session, 'release', closing, kind)
+            if (closing) {
+                await this.end(identity, 'disconnected')
+            }
+            return
         }
     }
 
@@ -504,6 +636,8 @@ export class SessionManager {
         if (!current) {
             return
         }
+        this.logRefs(current, reason === 'disconnected' ? 'disconnect' : reason, true)
+        current.holders.clear()
         this.sessions.delete(identity)
         const closing = current.close(reason)
         this.closing.set(identity, closing)

@@ -40,6 +40,7 @@ const config = {
         callback(null, request?.startsWith('@modelcontextprotocol/sdk/') ? `commonjs ${request}` : undefined)
     }, {
         // coport: Load serialport from the app package so bindings-cpp can find its native addon.
+        '@serialport/bindings-cpp/dist/darwin': 'commonjs @serialport/bindings-cpp/dist/darwin',
         serialport: 'commonjs serialport',
         './coport-queued-read.node': 'commonjs ./coport-queued-read.node',
         'any-promise': 'commonjs any-promise',

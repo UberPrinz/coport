@@ -7,10 +7,11 @@ const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const output = 'dist/coport-m1/compiled'
 const options = { cwd: repo, stdio: 'inherit' }
 mkdirSync(join(repo, output), { recursive: true })
-execFileSync(process.execPath, ['scripts/coport/build-native.mjs'], options)
+execFileSync(process.execPath, ['scripts/coport/build-native.mjs', '--sim-speed-probe'], options)
 execFileSync(process.execPath, [
     'node_modules/typescript/bin/tsc', '--target', 'es2022', '--module', 'commonjs', '--skipLibCheck',
     '--esModuleInterop', '--outDir', output, 'app/lib/coport/sessionManager.ts', 'app/lib/coport/mcpHost.ts',
+    'app/lib/coport/serialSettingsStore.ts', 'app/lib/coport/serialIpc.ts',
 ], options)
 for (const file of ['app/lib/coport/history.js', 'app/dist/coport-queued-read.node']) {
     copyFileSync(join(repo, file), join(repo, output, file.split('/').at(-1)))

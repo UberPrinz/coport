@@ -89,6 +89,7 @@ function activeConflictMessage (active: SerialConfig): string {
 export class McpConnection {
     private source = Symbol('mcp')
     private binding?: SerialSession
+    private opening = Promise.resolve()
     private closed = false
     private abort = new AbortController()
 
@@ -99,6 +100,9 @@ export class McpConnection {
             this.closed = true
             this.abort.abort()
             this.sessions.clientDisconnected(this.source)
+            if (this.binding) {
+                void this.sessions.release(this.binding.generation, this.source).catch(console.error)
+            }
         }
     }
 
@@ -122,12 +126,26 @@ export class McpConnection {
                         port: path, baudrate: baud, databits: dataBits, parity, stopbits: stopBits,
                         rtscts: flowControl === 'hardware', xon: flowControl === 'software', xoff: flowControl === 'software',
                     }
-                    const { session, reused } = await this.sessions.ensure(config)
-                    if (this.closed || !session.hub.connected) {
-                        return errorResult('channel_lost', channelLost, true)
+                    const open = async () => {
+                        if (this.abort.signal.aborted) {
+                            return errorResult('channel_lost', channelLost, true)
+                        }
+                        const { session, reused } = await this.sessions.ensure(config, true, undefined, undefined,
+                            { token: this.source, kind: 'mcp' })
+                        if (this.closed || !session.hub.connected) {
+                            await this.sessions.release(session.generation, this.source)
+                            return errorResult('channel_lost', channelLost, true)
+                        }
+                        const previous = this.binding
+                        this.binding = session
+                        if (previous && previous !== session) {
+                            await this.sessions.release(previous.generation, this.source)
+                        }
+                        return { session_id: session.generation.toUpperCase(), path: session.path, reused }
                     }
-                    this.binding = session
-                    return { session_id: session.generation.toUpperCase(), path: session.path, reused }
+                    const pending = this.opening.then(open)
+                    this.opening = pending.then(() => undefined, () => undefined)
+                    return await pending
                 }
                 case 'read_terminal': {
                     const { after_line = null, max_lines = 200, wait_ms = 0 } = args
@@ -198,8 +216,13 @@ export class McpConnection {
                 switch (error.code) {
                     case 'config_conflict':
                         return errorResult(error.code, activeConflictMessage(error.active as SerialConfig))
+                    case 'device_not_found':
+                        return errorResult('invalid_argument', argumentErrors[index])
+                    case 'port_unavailable':
+                        return errorResult('port_unavailable', 'Serial port could not be opened', true)
+                    case 'permission_denied':
                     case 'port_busy':
-                        return errorResult(error.code, 'Serial port is occupied or inaccessible', true)
+                        return errorResult('port_busy', 'Serial port is occupied or inaccessible', true)
                     case 'timeout':
                         return errorResult(error.code, error.message, true)
                     case 'busy':

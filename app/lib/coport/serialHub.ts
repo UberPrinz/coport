@@ -6,7 +6,7 @@ type Submission = 'none' | 'awaitingPrompt' | 'ambiguous'
 type Escape = 'none' | 'start' | 'ss3' | number[]
 
 export class SerialFailure extends Error {
-    constructor (public readonly code: string, message: string, public readonly active?: object) {
+    constructor (public readonly code: string, message: string, public readonly active?: object, public readonly conflict?: object) {
         super(message)
     }
 }
@@ -42,6 +42,7 @@ export class SerialHub {
 
     get connected (): boolean { return !this.closed }
     get humanInputPending (): boolean { return this.inputOwner === 'human' }
+    get hasPendingWrites (): boolean { return !!this.writes.length }
     get wantsWrite (): boolean { return !!this.writes.length && !this.bytesAheadOfInterrupt }
 
     enqueue (data: Buffer, source: WriteSource, done?: () => void): number {

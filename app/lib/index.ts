@@ -31,6 +31,7 @@ import electronDebug from 'electron-debug'
 import { loadConfig } from './config'
 // coport: Serial state belongs to the main process and survives renderer teardown.
 import { SessionManager } from './coport/sessionManager'
+import { SerialSettingsStore } from './coport/serialSettingsStore'
 import { installSerialIpc } from './coport/serialIpc'
 import { McpHost } from './coport/mcpHost'
 import { AdbService } from './coport/adbService'
@@ -141,7 +142,7 @@ async function start (): Promise<void> {
 
     try {
         application.init()
-        installSerialIpc(serial)
+        installSerialIpc(serial, new SerialSettingsStore(join(app.getPath('userData'), 'coport-serial-settings.json')))
         stopAdbTransfers = installAdbIpc(adb)
         installFilePanelStateIpc()
         installLocalDirectoryIpc(isolatedDir)
