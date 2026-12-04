@@ -33,8 +33,9 @@ test('decode all download formats and check four independent hash algorithms', (
             assert.throws(() => protocol.decodeChunk(enc, [text], 256, alg, 'bad'))
         }
     }
-    assert.deepEqual([921600, 230400, 115200, 57600].map(protocol.chunkSizes), [
-        { down: 32768, up: 16384 }, { down: 16384, up: 4096 }, { down: 4096, up: 4096 }, { down: 1024, up: 1024 },
+    assert.deepEqual([921600, 230400, 115200, 57600, 19200, 9600, 4800].map(protocol.chunkSizes), [
+        { window: 2, down: 32768, up: 16384 }, { window: 2, down: 16384, up: 4096 }, { window: 2, down: 4096, up: 4096 }, { window: 2, down: 1024, up: 1024 },
+        { window: 1, down: 1024, up: 1024 }, { window: 1, down: 512, up: 1024 }, { window: 1, down: 256, up: 1024 },
     ])
 })
 
@@ -60,6 +61,9 @@ test('run emitted shell for tagged downloads and exercise tool mask on the host'
     }
 })
 
+const hostStat = process.platform === 'darwin'
+    ? 'stat(){ fmt=$2; shift 2; for x do mode=$(/usr/bin/stat -f %p "$x"); printf "%s %s %s %s\\n" "${fmt%% %f*} $(printf %x "$mode")" "$(/usr/bin/stat -f %z "$x")" "$(/usr/bin/stat -f %m "$x")" "$x"; done; }; ' : ''
+
 async function exerciseTransfer (t, upMode, disabled) {
     const { spawn } = require('node:child_process')
     const { EventEmitter } = require('node:events')
@@ -70,6 +74,7 @@ async function exerciseTransfer (t, upMode, disabled) {
     const path = join(dir, "data ' $中")
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     let child, owner, corrupt = false, alwaysCorrupt = false, attempts = 0
+    let onCommit, closing
     const visible = []
     const session = new EventEmitter()
     function receive (data) { visible.push(session.demux.push(Buffer.from(data))) }
@@ -84,9 +89,7 @@ async function exerciseTransfer (t, upMode, disabled) {
                 setImmediate(() => receive(STAGE1 + '\r\nCoPoRt-FB1\r\n'))
             } else if (bytes.toString().endsWith('CoPoRt-FB2\n')) {
                 const script = bytes.toString().trimEnd().split('\n').slice(0, -1).join(' ')
-                const stat = process.platform === 'darwin'
-                    ? 'stat(){ fmt=$2; shift 2; for x do mode=$(/usr/bin/stat -f %p "$x"); printf "%s %s %s %s\\n" "${fmt%% %f*} $(printf %x "$mode")" "$(/usr/bin/stat -f %z "$x")" "$(/usr/bin/stat -f %m "$x")" "$x"; done; }; ' : ''
-                child = spawn('bash', ['-c', 'stty(){ :; }; ' + stat + 'R=0; ' + script], { env: { ...process.env, COPORT_SERIAL_FS_DISABLE_TOOLS: disabled } })
+                child = spawn('bash', ['-c', 'stty(){ :; }; ' + hostStat + 'R=0; ' + script], { env: { ...process.env, COPORT_SERIAL_FS_DISABLE_TOOLS: disabled } })
                 child.stdout.on('data', data => {
                     if ((corrupt || alwaysCorrupt) && /@[a-f0-9]{4}@:[A-Za-z0-9+/]/.test(data.toString())) {
                         corrupt = false
@@ -98,6 +101,7 @@ async function exerciseTransfer (t, upMode, disabled) {
             } else {
                 if (alwaysCorrupt && /^[a-f0-9]{4} \d+ g /.test(bytes.toString())) attempts++
                 child.stdin.write(bytes)
+                if (onCommit && /^[a-f0-9]{4} \d+ v /.test(bytes.toString())) closing = onCommit()
             }
             if (done) setImmediate(done)
         },
@@ -114,9 +118,26 @@ async function exerciseTransfer (t, upMode, disabled) {
     const raw = require('node:crypto').randomBytes(70003)
     const up = await service.start('push', path, raw.length)
     await service.write(up.id, raw)
+    onCommit = () => service.close(up.id)
     await service.finish(up.id)
+    assert.ok(closing)
+    await closing
+    onCommit = undefined
     assert.deepEqual(readFileSync(path), raw)
     assert.deepEqual((await service.pathOp('list', dir)).map(e => e.name), [require('node:path').basename(path)])
+    const fifo = join(dir, 'fifo')
+    execFileSync('mkfifo', [fifo])
+    for (const node of [fifo, '/dev/zero']) {
+        for (const direction of ['pull', 'push']) {
+            await assert.rejects(service.start(direction, node, 0), { code: 'remote_error', reason: 'unsupported_file_type' })
+        }
+    }
+    rmSync(fifo)
+    const replacing = await service.start('push', fifo, 0)
+    execFileSync('mkfifo', [fifo])
+    await assert.rejects(service.finish(replacing.id), { code: 'remote_error', reason: 'unsupported_file_type' })
+    assert.ok(require('node:fs').statSync(fifo).isFIFO())
+    rmSync(fifo)
     const down = await service.start('pull', path, 0)
     assert.equal(down.size, raw.length)
     corrupt = true
@@ -177,4 +198,170 @@ test('probe all capability choices, parse listing fallbacks and reject incomplet
         assert.equal(entry.fullPath, '/tmp/file name')
         assert.equal(entry.size, 13)
     }
+})
+
+test('interrupted Stage-1 restores the PTY and discards the partial script', () => {
+    execFileSync('python3', ['-c', `
+import os, pty, select, subprocess, sys, termios
+from concurrent.futures import ThreadPoolExecutor
+def check(fallback):
+    master, slave = pty.openpty()
+    original = termios.tcgetattr(slave)
+    shell = 'read(){ [ "$1" != -t ] && builtin read "$@"; }; ' if fallback else ''
+    with subprocess.Popen(['bash', '-c', shell + sys.argv[1]], stdin=slave, stdout=slave) as child:
+        try:
+            assert select.select([master], [], [], 2)[0]
+            assert b'CoPoRt-FB1' in os.read(master, 1024)
+            assert not (termios.tcgetattr(slave)[3] & termios.ECHO)
+            os.write(master, b'echo PARTIAL_EXECUTED;\\n')
+            child.wait(timeout=13)
+            # BSD sets the transient PENDIN bit when re-entering canonical mode.
+            # A nonblocking read reprocesses pending input just as the outer shell would.
+            os.set_blocking(slave, False)
+            try:
+                assert not os.read(slave, 1)
+            except BlockingIOError:
+                pass
+            assert termios.tcgetattr(slave) == original
+            assert not select.select([master], [], [], 0)[0]
+        finally:
+            child.kill()
+            os.close(master)
+            os.close(slave)
+with ThreadPoolExecutor(2) as pool:
+    list(pool.map(check, [False, True]))
+`, STAGE1], { timeout: 16000 })
+})
+
+test('real directory listing skips CR/LF records before stat or ls emits any bytes', t => {
+    const dir = mkdtempSync(join(tmpdir(), 'coport-names-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    for (const name of ['normal', 'prefix\nleak', 'prefix\rleak']) writeFileSync(join(dir, name), '')
+    for (const list of ['stat', 'ls']) {
+        const caps = { list, down: 'b64', up: 'head', chunkHash: 'cksum', fileHash: 'cksum', missing: [] }
+        const body = stage2('a4cd', '', caps).trimEnd().split('\n').slice(0, -1).join(' ')
+        const out = execFileSync('bash', ['-c', 'stty(){ :; }; ' + hostStat + 'R=0; ' + body],
+            { input: 'a4cd 1 l ' + protocol.quote(dir) + '\na4cd Q\n' })
+        const packets = []
+        const demux = new ConsoleDemux('a4cd', undefined, p => packets.push(p))
+        assert.equal(demux.push(Buffer.concat([Buffer.from('CoPoRt-FB1\n'), out])).length, 0)
+        assert.equal(demux.finish().bytes.length, 0)
+        assert.deepEqual(packets.filter(p => p.kind === 'list').map(p => protocol.parseEntry(p.value, dir, list).name), ['normal'])
+        assert.ok(packets.some(p => p.value === 'E 1 0 2'))
+    }
+})
+
+test('pseudo-file chunks measure and hash the same bounded read, including EOF', t => {
+    const dir = mkdtempSync(join(tmpdir(), 'coport-pseudo-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const path = join(dir, 'pseudo'), trace = join(dir, 'reads')
+    writeFileSync(path, 'abcdef')
+    const body = stage2('a4cd').trimEnd().split('\n').slice(0, -1).join(' ')
+    const shell = 'stty(){ :; }; dd(){ echo "$*" >> "$TRACE"; command dd "$@"; }; R=0; '
+    const input = [0, 1, 2].map(i => `a4cd ${i+1} g ${protocol.quote(path)} ${i} 1 4 b64 pseudo\n`).join('')
+    const out = execFileSync('bash', ['-c', shell + body], { input: input + 'a4cd Q\n', env: { ...process.env, TRACE: trace }, timeout: 2000 })
+    const packets = []
+    const demux = new ConsoleDemux('a4cd', undefined, p => packets.push(p))
+    demux.push(Buffer.concat([Buffer.from('CoPoRt-FB1\n'), out]))
+    assert.deepEqual(packets.filter(p => p.value.startsWith('D ')).map(p => Number(p.value.split(' ')[3])), [4, 2, 0])
+    assert.equal(require('node:fs').readFileSync(trace, 'utf8').split('\n').filter(x => x.includes('count=1')).length, 3)
+})
+
+function simulatedService (t, baudrate, write) {
+    const { EventEmitter } = require('node:events')
+    const { SerialFileService } = require('../../../dist/coport-m1/compiled/serialFileService')
+    const { PromptWatch } = require('../../../dist/coport-m1/compiled/promptWatch')
+    const session = Object.assign(new EventEmitter(), {
+        config: { baudrate, databits: 8, stopbits: 1, parity: 'none' }, generation: 'simulation',
+        terminal: { history: { prompt: () => ({ current_line: '# ' }) } },
+        exec: { runningOperation: () => false }, promptWatch: new PromptWatch(),
+        afterOutput: async cb => cb(), displayBytesRead () {},
+    })
+    let nonce
+    const receive = bytes => session.demux.push(Buffer.from(bytes))
+    const frame = value => receive('\x1b]6974;' + nonce + ';' + value + '\x07')
+    const hub = session.hub = {
+        connected: true, leased: false, writeSeq: 0,
+        acquireLease () { this.leased = true }, releaseLease () { this.leased = false },
+        leaseWrite (owner, bytes, done) {
+            this.writeSeq++
+            const wire = bytes.toString()
+            if (wire.endsWith('CoPoRt-FB2\n')) nonce = / N=([a-f0-9]{4});/.exec(wire)[1]
+            write(wire, done, receive, frame)
+        },
+    }
+    session.promptWatch.observe('# ', 0)
+    const service = new SerialFileService(session)
+    t.after(() => service.disconnect())
+    return { service, hub }
+}
+
+test('4800 baud bootstrap and independent missing ACK, R and Z deadlines', async t => {
+    await Promise.all(['slow', 'ack', 'ready', 'release'].map(async scenario => {
+        const baud = scenario === 'slow' ? 4800 : 921600
+        let waitFrom, tx
+        const { service, hub } = simulatedService(t, baud, (wire, done, receive, frame) => {
+            tx = Math.ceil(Buffer.byteLength(wire) * 10000 / baud)
+            // The driver callback precedes physical drain. Delay the callback for slow writes too.
+            setTimeout(() => {
+                done()
+                waitFrom = performance.now()
+                if (wire === STAGE1 + '\n' && scenario !== 'ack') {
+                    setTimeout(() => receive('CoPoRt-FB1\n'), tx)
+                } else if (wire.endsWith('CoPoRt-FB2\n') && scenario !== 'ready') {
+                    if (scenario === 'slow') assert.ok(tx > 10000)
+                    setTimeout(() => frame('R stat b64 head cksum cksum'), tx)
+                }
+            }, scenario === 'slow' ? 100 : 0)
+        })
+        if (scenario === 'slow') {
+            await service.open(false)
+            return
+        }
+        if (scenario === 'release') {
+            await service.open(false)
+            await assert.rejects(service.stop(), { code: 'timeout' })
+        } else {
+            await assert.rejects(service.open(false), { code: 'not_ready', reason: 'bootstrap_failed' })
+        }
+        const elapsed = performance.now() - waitFrom - tx
+        const expected = scenario === 'ack' ? 1500 : 2000
+        assert.ok(elapsed >= expected - 20 && elapsed < expected + 300, scenario + ' ' + elapsed)
+        assert.equal(hub.leased, false)
+    }))
+})
+
+test('9600 baud cancellation drains only the current chunk and releases within two seconds', async t => {
+    let cancel, closing, started, windows = 0, quitting = false
+    const { service, hub } = simulatedService(t, 9600, (wire, done, receive, frame) => {
+        done?.()
+        if (wire === STAGE1 + '\n') return receive('CoPoRt-FB1\n')
+        if (wire.endsWith('CoPoRt-FB2\n')) return frame('R stat b64 head cksum cksum')
+        const [nonce, q, op] = wire.trim().split(' ')
+        if (q === 'Q') { quitting = true; return frame('Z') }
+        if (op === 's') {
+            receive('@' + nonce + '@L 81a4 8192 0 ./file\n')
+            return frame('E ' + q + ' 0')
+        }
+        assert.equal(op, 'g')
+        assert.match(wire, /'0' '1' '512' 'b64'/)
+        windows++
+        frame('C ' + q + ' 0')
+        started = performance.now()
+        closing = cancel()
+        const encoded = Buffer.alloc(512).toString('base64').match(/.{1,76}/g).map(line => '@' + nonce + '@:' + line + '\r\n').join('')
+        setTimeout(() => {
+            receive(encoded)
+            frame('D ' + q + ' 0 512 0')
+            frame('E ' + q + ' 0')
+        }, Math.ceil((Buffer.byteLength(encoded) + 64) * 10000 / 9600))
+    })
+    const { id } = await service.start('pull', '/file', 8192)
+    cancel = () => service.close(id)
+    await assert.rejects(service.read(id), { code: 'cancelled' })
+    await closing
+    assert.ok(performance.now() - started <= 2000)
+    assert.equal(windows, 1)
+    assert.ok(quitting)
+    assert.equal(hub.leased, false)
 })

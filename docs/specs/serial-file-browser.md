@@ -69,7 +69,7 @@ G2-3 授权对两项阻塞假设在参考板 `/dev/cu.usbserial-A45P861Z`（Buil
 | P2 零 `Ctrl-C` 取消（2 MiB 样本各 3 次） | 每次 ≤ 3.0 s，板端残留 0，控制 `0x03` = 0 | 下载取消中位 **0.827 s**（最慢 0.8301 s）；上传补零取消中位 **0.5247 s**（最慢 0.5256 s）；残留 0，控制 `0x03` = 0 | **PASS** |
 
 预研直接暴露并定型了 4 项必须纳入正式实现的协议细节：
-1. **多行短 Stage-2 载入**：单行超长 Stage-2 受限于规范模式 `MAX_CANON`（macOS 1024 B / Linux 4096 B），正式实现统一采用 Stage-1 关闭回显后以 `while IFS= read -r X && [ "$X" != CoPoRt-FB2 ]` 逐行拼装（每行 < 256 B）再 `eval`；
+1. **多行短 Stage-2 载入**：单行超长 Stage-2 受限于规范模式 `MAX_CANON`（macOS 1024 B / Linux 4096 B），正式实现统一采用 Stage-1 关闭回显后限时逐行拼装（每行 < 256 B），读到完整结束哨兵后才执行；
 2. **双保险板端看门狗**：仅靠 `stty min 0 time 100` 时 BusyBox `ash` 的 `read` 未在 10 s 返回 EOF，必须同时在命令循环使用 `read -t 10`（降级在不支持 `read -t` 的旧 shell 时由 `VTIME=100` 兜底）；
 3. **64 项批量 `stat`**：逐项 fork `stat` 列 548 项需 2,445 ms（超门槛），正式实现必须每批最多 64 项合并调用 `stat`（降至 364 ms）；
 4. **回显折行吸收**：BusyBox `ash` lineedit 在长 Stage-1 回显中插入 `CR CR LF` 折行控制符，`ConsoleDemux` 在 `echo` 模式下必须消费匹配回显子串的折行字符，确保 0 字节泄漏。
@@ -212,10 +212,11 @@ stateDiagram-v2
    - `framed` 模式：任意位置识别 `ESC]6974;<N>;...BEL` 控制帧（`R`/`C`/`D`/`E`/`Z`）；识别 `<T>L ` 列表行（标签前如有无换行外来前缀先透传）；在 `C`..`D` 分片括号内识别合法编码数据行（以 `<T>:` 开头，后接 base64/hex 编码。每次租约的四位随机十六进制 N 生成保留标签 `<T> = @<N>@`，只有当前标签标识载荷。裸 `:QUJD` 等日志逐字节透传。无换行日志可紧邻该标签）；其他字节一经排除协议前缀即流式透传（单行缓冲上限 600 B）。
    - `settle` 模式：收到 `Z` 帧后等待 ≤ 300 ms 捕获退出后的提示符；仅当“租约开始时光标在提示符行末”且“租约期间透传字节为 0”且清理后文本匹配原提示符时**抑制**并调用 `releaseLease({ promptRestored: true })`，否则**透传**新提示符。
 5. **板端零持久改动与能力降级**：
-   - Stage-1：` (R=$?;S=$(stty -g 2>/dev/null);[ -n "$S" ]||exit 9;trap 'stty "$S" 2>/dev/null' 0;stty -echo;echo CoPoRt-FB1;L=;while IFS= read -r X && [ "$X" != CoPoRt-FB2 ];do L="$L $X";done;eval "$L";exit $R)`（先核验 `stty -g` 非空再改 `stty`，失败直接 `exit 9` 绝不损坏终端）；
+   - Stage-1 先保存 `stty -g` 并安装退出恢复 trap，再关闭回显，每行以 `read -t 10` 等待，缺少 `-t` 时临时使用非规范模式与 `VMIN=0, VTIME=100`。仅完整读到 `CoPoRt-FB2` 才执行脚本，超时或 EOF 丢弃已接收内容并恢复终端。
+   - ACK、R、Z 分别有 1.5、2、2 秒应答时限。主机从驱动写出完成起，另计本次命令的线上时间（字节数 × bitsPerByte / baudrate），提前收到应答即可继续。
    - Stage-2（多行，每行 < 256 B，以 `CoPoRt-FB2` 结束）：执行 `stty raw opost -echo -isig -ixon -ixoff -icrnl -iexten min 0 time 100 || exit 9; exec 2>/dev/null`，启用 `read -t 10`（降级无 `-t` 时由 `VTIME=100` 兜底）读取 `<N> <q> <fn> ...`，非 `<N>` 行或 `<N> Q` 或 10 s 超时立刻退出并执行 `stty "$S"; o Z; exit $R`；
    - 能力探测在每代次首次 `R` 帧完成并缓存（支持环境变量 `COPORT_SERIAL_FS_DISABLE_TOOLS` 屏蔽指定工具以测试降级）：
-     - 列目录：64 项批量 `stat -c '%f %s %Y %n'` → `ls -lAn --time-style=+%s`（GNU）→ `ls -lAne`（BusyBox）→ `ls -lAn`；
+     - 列目录时逐名过滤 CR/LF 后按 64 项调用 `stat` 或 GNU、BusyBox、通用 `ls -ldn`。降级列表也跳过目标文本含 CR/LF 的软链。成功应答携带跳过数，主机记录非零计数。
      - 下载编码：`gzip -1c | base64`（按扩展名/内容自动跳过已压缩文件如 `.gz`/`.xz`/`.zip`/`.jpg`/`.png`/`.mp4`）→ `base64` → `uuencode -m -` → `hexdump`/`od`；
      - 上传接收：`head -c N` 原始二进制 → `dd iflag=fullblock bs=N count=1` → `base64 -d`（缺 `head`/`fullblock` 时降级文本 Base64）；
      - 哈希校验：分片 `md5sum`→`sha1sum`→`sha256sum`→`cksum`；整文件 `sha256sum`→`md5sum`→`sha1sum`→`cksum`。
@@ -224,11 +225,11 @@ stateDiagram-v2
 
 | 参数 | 配置 | 依据 |
 |---|---|---|
-| 下载分片 `B` / 窗口 | ≥ 460800：`32 KiB`；≥ 230400：`16 KiB`；≥ 115200：`4 KiB`；更低：`1 KiB`；每批 2 片、最多预排 1 批；主机已校验缓冲 ≤ 4 片 | P2 实测 921600 下随机 61.23 / 压缩 217.09 KiB/s；取消排空实测 0.83 s（≤ 3 s） |
+| 下载分片 `B` / 窗口 | ≥ 460800：`32 KiB`；≥ 230400：`16 KiB`；≥ 115200：`4 KiB`；≤ 4800：256 B；4801–9600：512 B；其余低速：1 KiB；≤ 19200 每批 1 片，按需读取；更高速每批 2 片、最多预排 1 批；主机已校验缓冲 ≤ 4 片 | P2 实测 921600 下随机 61.23 / 压缩 217.09 KiB/s；取消排空实测 0.83 s（≤ 3 s） |
 | 上传分片 | ≥ 460800：`16 KiB`；≥ 115200：`4 KiB`；更低：`1 KiB`；停等确认；主机暂存 ≤ 2 片形成背压 | P2 实测 921600 下全 256 字节空间 76.70 KiB/s、0% 重传；补零取消实测 0.52 s（≤ 3 s） |
 | 重试与超时 | 同分片最多重传 3 次（`MAX_CHUNK_ATTEMPTS = 4`）；下载按 go-back-N 从受损片重拉；无合法协议进展 30 s 终止；非传输单命令 10 s | SFB-5 |
-| 整文件校验与原子性 | 下载：流式边校验边供 `read` 推进进度条，全部收齐核对板端 `f` 整文件哈希（`/proc`/`/sys` 等 size=0 伪文件仅分片校验），通过后 `read` 返回空切片触发平台 `completeDownload()` 原子 `rename`；上传：写同目录 `.coport-upload-<uuid>.tmp`（列表中隐藏），`h` 核对整文件哈希一致后按目标原权限（若有）`chmod` + `mv -f` 原子替换 | SFB-4 |
-| 零 `Ctrl-C` 取消 | 下载：停止预排，排空当前窗口后发 `<N> Q`；上传：以零字节补齐当前正在接收的分片使其返回状态码 74 丢弃，再发 `z` 删除临时文件与 `<N> Q` | 全程 0 个 `0x03`，P2 实测最慢 0.83 s |
+| 整文件校验与原子性 | 下载仅接受普通文件（允许软链指向普通文件）。对 size=0 的 /proc、/sys 常规伪文件每片只取一次有界快照，以实际字节数判 EOF。流式边校验边供 `read` 推进进度条，全部收齐核对板端 `f` 整文件哈希（`/proc`/`/sys` 等 size=0 伪文件仅分片校验），通过后 `read` 返回空切片触发平台 `completeDownload()` 原子 `rename`；上传在准备与提交时分别检查目标，仅接受新路径或现有普通文件，拒绝软链与特殊节点。写同目录 `.coport-upload-<uuid>.tmp`（列表中隐藏），`h` 核对整文件哈希一致后按目标原权限（若有）`chmod` + `mv -f` 原子替换 | SFB-4 |
+| 零 `Ctrl-C` 取消 | 下载：停止预排，排空当前窗口后发 `<N> Q`；上传发出 `v` 后等待板端实际提交结果；此前取消以零字节补齐当前正在接收的分片使其返回状态码 74 丢弃，再发 `z` 删除临时文件与 `<N> Q` | 全程 0 个 `0x03`，P2 实测最慢 0.83 s |
 | > 5 MB 估算公式 | 阈值 `5 * 1024 * 1024` B（5 MiB）；估算秒数 `size * w / (baudrate / bitsPerByte * eta)`：上传 `w=1.01, eta=0.80`，下载 `w=1.49, eta=0.85`（并注明可压缩文件会更快） | SFB-5 |
 
 每 76 个 Base64 字符对应 57 B 原始数据，行前缀 `@<N>@:` 占 7 B，加 CRLF 共 85 B，下载线长倍率约为 `85/57 = 1.49`。以 M0 实机随机下载中位数 61.23 KiB/s 按行开销折算，新格式在 921600 下约 57 KiB/s，按波特率比例在 115200 下约 7.1 KiB/s。两项为估算，M3 实测判定 SFB-7。
@@ -400,7 +401,7 @@ sequenceDiagram
     PN->>FB: confirmLargeTransfer('upload', name, size)
     PN->>FB: upload(path, transfer)（setPendingCommit=true）
     FB->>FI: invoke coport-serial-fs:push {generation, path, size}
-    FS->>BD: N q p dir tmp target（清扫旧 .tmp 并建空 tmp）
+    FS->>BD: N q p tmp target（清扫旧 .tmp 并建空 tmp）
     BD-->>FS: E q 0
     FI-->>FB: {id}
     loop 每 16 KiB（≤2 片背压）
@@ -495,7 +496,7 @@ sequenceDiagram
 | `busy` | `user_input_pending` / `ai_executing` / `line_busy` | true | 就绪硬拒绝或租约冲突 | 保留现有列表（或进入错误态），显示「串口忙碌」与重试 |
 | `not_ready` | `not_at_prompt` / `fullscreen` / `not_logged_in` / `bootstrap_failed` | true | 无提示符、全屏、未登录或引导超时 | 显示「串口未就绪」与重试，不发 `0x03` |
 | `unreadable_directory` | `unreadable_directory` | false | 目录不存在、无权限或非目录（板端码 2/13/20） | `isDirectoryUnavailable` 返回 `true`，触发初始回退或手动跳转保底 |
-| `remote_error` | `not_found` / `permission_denied` / `exists` / `is_directory` / `not_empty` / `no_space` / `read_only` / `failed` | false | 板端命令执行失败 | 弹出错误通知，保留当前列表 |
+| `remote_error` | `not_found` / `permission_denied` / `exists` / `is_directory` / `unsupported_file_type` / `not_empty` / `no_space` / `read_only` / `failed` | false | 板端命令执行失败 | 弹出错误通知，保留当前列表 |
 | `missing_tool` | — | false | 必需能力均缺失（`details.tools` 列出缺失项） | 通知用户板端缺少所需工具 |
 | `transfer_failed` | `chunk_retry_exhausted` / `stalled` / `verify_mismatch` / `source_changed` | true | 分片 4 次失败、30 s 无进展或整文件校验不符（两端已清理） | 取消传输并提示错误，用户可重新发起 |
 | `cancelled` | — | false | 已调用 `close` | 静默结束 |

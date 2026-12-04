@@ -22,6 +22,7 @@ interface Transfer {
     failure?: Error
     prefetch?: Promise<void>
     started: number
+    committing?: boolean
     cancelled: boolean
 }
 
@@ -79,15 +80,15 @@ export class SerialFileService {
         return result
     }
 
-    private send (data: string | Buffer) {
+    private send (data: string | Buffer, done?: () => void) {
         const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data)
         for (let offset = bytes.indexOf(3); offset >= 0; offset = bytes.indexOf(3, offset + 1)) {
             this.controlInterrupts++
         }
-        return this.session.hub.leaseWrite(this.owner, bytes)
+        return this.session.hub.leaseWrite(this.owner, bytes, done)
     }
 
-    private exchange (send: () => void, accept: (packet: Packet) => 'done' | 'progress' | undefined, ms: number): Promise<void> {
+    private exchange (send: (arm: (timeout: number) => void) => void, accept: (packet: Packet) => 'done' | 'progress' | undefined, ms: number): Promise<void> {
         return new Promise((resolve, reject) => {
             let timer: ReturnType<typeof setTimeout> | undefined = undefined
             const end = (error?: Error) => {
@@ -95,9 +96,10 @@ export class SerialFileService {
                 this.gate = undefined
                 if (error) { reject(error) } else { resolve() }
             }
-            const arm = () => {
+            const arm = (timeout = ms) => {
+                if (this.gate?.fail !== end) { return }
                 clearTimeout(timer)
-                timer = setTimeout(() => end(ms === 30000 ? new FileFailure('transfer_failed', 'stalled') : new FileFailure('timeout')), ms)
+                timer = setTimeout(() => end(ms === 30000 ? new FileFailure('transfer_failed', 'stalled') : new FileFailure('timeout')), timeout)
             }
             this.gate = {
                 accept: packet => {
@@ -109,8 +111,22 @@ export class SerialFileService {
                 fail: end,
             }
             arm()
-            try { send() } catch (error) { end(error) }
+            try { send(arm) } catch (error) { end(error) }
         })
+    }
+
+    private get bitsPerByte (): number {
+        const { databits, stopbits, parity } = this.session.config
+        return 1 + databits + stopbits + Number(parity !== 'none')
+    }
+
+    private handshake (wire: string, responseMs: number, accept: (p: Packet) => 'done' | undefined) {
+        const wireMs = Math.ceil(Buffer.byteLength(wire) * this.bitsPerByte * 1000 / this.session.config.baudrate)
+        // The driver can accept the entire write before its UART drains.
+        return this.exchange(arm => {
+            arm(wireMs + 30000)
+            this.send(wire, () => arm(wireMs + responseMs))
+        }, accept, responseMs)
     }
 
     private hardReady (line: string) {
@@ -172,15 +188,15 @@ export class SerialFileService {
         this.publish('acquiring')
         try {
             const started = performance.now()
-            await this.exchange(() => this.send(STAGE1 + '\n'), p => p.kind === 'ack' ? 'done' : undefined, 10000)
+            await this.handshake(STAGE1 + '\n', 1500, p => p.kind === 'ack' ? 'done' : undefined)
             const ackMs = performance.now() - started
-            await this.exchange(() => this.send(stage2(this.nonce, undefined, this.caps)), p => {
+            await this.handshake(stage2(this.nonce, undefined, this.caps), 2000, p => {
                 if (p.kind === 'frame' && p.value.startsWith('R ')) {
                     this.caps = capabilities(p.value.split(' ').slice(1))
                     return 'done'
                 }
                 return undefined
-            }, 10000)
+            })
             this.publish('leased')
             this.log('ready', { ...this.caps, ackMs, readyMs: performance.now() - started })
             this.keepalive = setInterval(() => {
@@ -214,7 +230,7 @@ export class SerialFileService {
         if (!this.session.hub.leased || this.gone) { return }
         this.publish('releasing')
         try {
-            await this.exchange(() => this.send(this.nonce + ' Q\n'), p => p.kind === 'frame' && p.value === 'Z' ? 'done' : undefined, 10000)
+            await this.handshake(this.nonce + ' Q\n', 2000, p => p.kind === 'frame' && p.value === 'Z' ? 'done' : undefined)
             await delay(300)
         } finally { await this.detach() }
     }
@@ -256,7 +272,7 @@ export class SerialFileService {
                         if (rc === '75') { throw new FileFailure('transfer_failed', 'source_changed') }
                         if (rc === '74') { throw new FileFailure('transfer_failed', 'verify_mismatch') }
                         if (fn === 'l') { throw new FileFailure('unreadable_directory', 'unreadable_directory') }
-                        const reasons = { '2': 'not_found', '13': 'permission_denied', '17': 'exists', '21': 'is_directory',
+                        const reasons = { '2': 'not_found', '13': 'permission_denied', '17': 'exists', '21': 'is_directory', '22': 'unsupported_file_type',
                             '28': 'no_space', '30': 'read_only', '39': 'not_empty' }
                         this.log('board-error', { boardStatus: Number(rc), command: fn })
                         throw new FileFailure('remote_error', reasons[rc] ?? 'failed')
@@ -292,20 +308,20 @@ export class SerialFileService {
     open (probe: boolean, signal?: AbortSignal): Promise<{ capabilities: Capabilities, baudrate: number, bitsPerByte: number }> {
         return this.ordered(async () => {
             await this.acquire(probe, signal)
-            const { baudrate, databits, stopbits, parity } = this.session.config
-            return { capabilities: this.caps!, baudrate, bitsPerByte: 1 + databits + stopbits + Number(parity !== 'none') }
+            return { capabilities: this.caps!, baudrate: this.session.config.baudrate, bitsPerByte: this.bitsPerByte }
         })
     }
 
     private async entries (path: string, single: boolean) {
         const entries: ReturnType<typeof parseEntry>[] = []
-        await this.command(single ? 's' : 'l', [path], p => {
+        const skipped = await this.command(single ? 's' : 'l', [path], p => {
             if (p.kind === 'list') {
                 const e = parseEntry(p.value, single ? posix.dirname(path) : path, this.caps!.list)
                 if (single) { e.fullPath = path; e.name = posix.basename(path) || '/' }
                 if (single || (!['.', '..'].includes(e.name) && !e.name.startsWith('.coport-upload-'))) { entries.push(e) }
             }
         })
+        if (!single && Number(skipped) > 0) { this.log('list', { skippedControlNames: Number(skipped) }) }
         if (single && entries.length !== 1) { throw new FileFailure('remote_error', 'not_found') }
         return entries
     }
@@ -331,9 +347,10 @@ export class SerialFileService {
             const id = randomUUID()
             const temp = posix.join(posix.dirname(path), '.coport-upload-' + id + '.tmp')
             let snapshot: number | null = size
-            if (direction === 'push') { await this.command('p', [temp]) } else {
+            if (direction === 'push') { await this.command('p', [temp, path]) } else {
                 const entry = (await this.entries(path, true))[0]
                 if (entry.isDirectory) { throw new FileFailure('remote_error', 'is_directory') }
+                if ((entry.mode & 0o170000) !== 0o100000) { throw new FileFailure('remote_error', 'unsupported_file_type') }
                 snapshot = entry.size === 0 && /^\/(proc|sys)\//.test(path) ? null : entry.size
             }
             this.transfer = { id, direction, path, temp, size: snapshot, offset: 0, index: 0, hash: digest(this.caps!.fileHash),
@@ -384,9 +401,9 @@ export class SerialFileService {
     }
 
     private async window (t: Transfer) {
-        const size = chunkSizes(this.session.config.baudrate).down
+        const { down: size, window } = chunkSizes(this.session.config.baudrate)
         const enc = this.caps!.down === 'gzip+b64' && /\.(?:gz|xz|zip|jpe?g|png|mp4|bz2|webp|pdf)$/i.test(t.path) ? 'b64' : this.caps!.down
-        const stop = t.index + (t.size === null ? 1 : Math.min(2, Math.ceil((t.size - t.offset) / size)))
+        const stop = t.index + (t.size === null ? 1 : Math.min(window, Math.ceil((t.size - t.offset) / size)))
         let failures = 0
         while (t.index < stop && !t.eof && !t.cancelled) {
             let lines: string[] = []
@@ -438,7 +455,7 @@ export class SerialFileService {
             if (t.cancelled) { throw new FileFailure('cancelled') }
             if (t.buffer.length) {
                 const next = t.buffer.shift()!
-                if (!t.eof && !t.prefetch && t.buffer.length <= 2) {
+                if (chunkSizes(this.session.config.baudrate).window > 1 && !t.eof && !t.prefetch && t.buffer.length <= 2) {
                     t.prefetch = this.ordered(async () => {
                         if (!t.cancelled && this.transfer === t) { await this.window(t) }
                     }).catch(error => { t.failure = error }).finally(() => { t.prefetch = undefined })
@@ -489,6 +506,7 @@ export class SerialFileService {
                 throw new FileFailure('transfer_failed', 'verify_mismatch')
             }
             if (t.cancelled) { throw new FileFailure('cancelled') }
+            t.committing = true
             await this.command('v', [t.temp, t.path])
             this.log('complete', { direction: t.direction, size: t.offset, fileHashMatch: true, throughputKBps: t.offset / Math.max(1, performance.now() - t.started) })
             this.transfer = undefined
@@ -510,7 +528,7 @@ export class SerialFileService {
         this.failures.delete(id)
         const t = this.transfer
         if (!t || t.id !== id) { return Promise.resolve(null) }
-        t.cancelled = true
+        if (!t.committing) { t.cancelled = true }
         return this.ordered(async () => { await this.end(t); return null })
     }
 }

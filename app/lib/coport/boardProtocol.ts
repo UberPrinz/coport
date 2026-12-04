@@ -34,9 +34,10 @@ export function tags (nonce: string): { frame: string, list: string, data: strin
 
 export const MAX_CHUNK_ATTEMPTS = 4
 
-export function chunkSizes (baud: number): { up: number, down: number } {
+export function chunkSizes (baud: number): { up: number, down: number, window: number } {
     return {
-        down: 1024 * (baud >= 460800 ? 32 : baud >= 230400 ? 16 : baud >= 115200 ? 4 : 1),
+        window: baud <= 19200 ? 1 : 2,
+        down: baud <= 9600 ? (baud <= 4800 ? 256 : 512) : 1024 * (baud >= 460800 ? 32 : baud >= 230400 ? 16 : baud >= 115200 ? 4 : 1),
         up: 1024 * (baud >= 460800 ? 16 : baud >= 115200 ? 4 : 1),
     }
 }
