@@ -84,7 +84,7 @@ export function installSerialFileIpc (view: ReturnType<typeof installSerialIpc>)
     }
     registerStart('pull')
     registerStart('push')
-    for (const op of ['read', 'write', 'finish', 'close']) {
+    for (const op of ['read', 'write', 'verify', 'finish', 'close']) {
         listen(op, async (sender, { id, bytes }) => {
             const handle = Array.from(handles).find(h => h.sender === sender && h.id === id && typeof id === 'string')
             if (!handle && op === 'close') { return null }
@@ -93,6 +93,7 @@ export function installSerialFileIpc (view: ReturnType<typeof installSerialIpc>)
             if (op === 'close') { return handle.dispose() }
             if (op === 'write') { return handle.service.write(id, bytes) }
             if (op === 'read') { return handle.service.read(id) }
+            if (op === 'verify') { return handle.service.verify(id) }
             const result = await handle.service.finish(id)
             await handle.dispose()
             return result

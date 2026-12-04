@@ -418,8 +418,11 @@ sequenceDiagram
         BD-->>FS: E q 0 与 Z 帧（恢复 stty 与提示符）
         FI-->>FB: close 返回（≤ 3.0 s，0 个 0x03）
     else 正常结束
+        FB->>FI: invoke coport-serial-fs:verify {id}
+        FS->>BD: N q h tmp（此时仍可取消）
+        FI-->>FB: 整文件哈希匹配
         FB->>FI: invoke coport-serial-fs:finish {id}
-        FS->>BD: N q h tmp 核对整文件 SHA-256，随后 N q v tmp target 原子 mv
+        FS->>BD: N q v tmp target 原子 mv
         BD-->>FS: E q 0
         FI-->>FB: finish 成功，transfer 标记完成
     end
@@ -482,7 +485,8 @@ sequenceDiagram
 | `read` | `{ id: string }` | `Uint8Array`（1–262,144 B；长度为 0 表示 EOF 且整文件校验通过） |
 | `push` | `{ generation: string, path: string, size: number }` | `{ id: string }` |
 | `write` | `{ id: string, bytes: Uint8Array }`（1–262,144 B） | `null`（写入主进程 ≤ 2 片背压队列后返回） |
-| `finish` | `{ id: string }` | `null`（板端整文件校验与原子 `mv -f` 完成后返回） |
+| `verify` | `{ id: string }` | `null`（板端临时文件与主机累计哈希匹配，此阶段可用 `close` 取消） |
+| `finish` | `{ id: string }` | `null`（未校验时先执行可取消的整文件校验，随后按原子 `mv -f` 的实际结果返回） |
 | `close` | `{ id: string }` | `null`（幂等；中止传输并清理两端后返回，≤ 3 s） |
 
 主→渲染推送事件 `coport-serial-fs:state`（仅发往当前挂接该代次的 `webContents`）：

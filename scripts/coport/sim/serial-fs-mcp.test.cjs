@@ -55,10 +55,12 @@ test('file IPC checks sender frame, view generation, pending handle limit and ow
     const sender = Object.assign(new EventEmitter(), { mainFrame: {}, window: {} })
     const other = { mainFrame: {}, window: {} }
     const lifetime = new AbortController()
-    const closed = []
+    const closed = [], verified = []
     let count = 0, stopped = 0
     const files = {
         async start () { return { id: 'file-' + ++count } },
+        async verify (id) { verified.push(id); return null },
+        async finish () { return null },
         async close (id) { closed.push(id); return null }, async stop () { stopped++ },
     }
     const stop = install((owner, gen) => {
@@ -74,6 +76,13 @@ test('file IPC checks sender frame, view generation, pending handle limit and ow
     assert.equal(starts.filter(s => s.ok).length, 16)
     assert.equal(starts.at(-1).error.code, 'busy')
     assert.equal((await call('write', { id: 'file-1', bytes: Buffer.from('x') }, other)).error.code, 'channel_lost')
+    assert.equal((await call('verify', { id: 'file-2' }, other)).error.code, 'channel_lost')
+    assert.equal((await call('verify', { id: 'file-2' }, sender, {})).error.code, 'invalid_argument')
+    assert.deepEqual(await call('verify', { id: 'file-2' }), { ok: true, result: null })
+    assert.deepEqual(verified, ['file-2'])
+    assert.deepEqual(closed, [])
+    assert.deepEqual(await call('finish', { id: 'file-2' }), { ok: true, result: null })
+    assert.deepEqual(closed, ['file-2'])
     await Promise.all([call('close', { id: 'file-1' }), call('close', { id: 'file-1' })])
     lifetime.abort()
     await stop()

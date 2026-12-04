@@ -22,6 +22,7 @@ interface Transfer {
     failure?: Error
     prefetch?: Promise<void>
     started: number
+    verified?: boolean
     committing?: boolean
     cancelled: boolean
 }
@@ -500,11 +501,25 @@ export class SerialFileService {
         })
     }
 
+    private async verifyUpload (t: Transfer) {
+        if (t.verified) { return }
+        if (t.offset !== t.size) { throw new FileFailure('transfer_failed', 'verify_mismatch') }
+        const actual = await this.command('h', [t.temp])
+        if (t.cancelled) { throw new FileFailure('cancelled') }
+        if (t.hash.finish() !== actual) { throw new FileFailure('transfer_failed', 'verify_mismatch') }
+        t.verified = true
+    }
+
+    verify (id: string): Promise<null> {
+        return this.io(id, 'push', async t => {
+            await this.verifyUpload(t)
+            return null
+        })
+    }
+
     finish (id: string): Promise<null> {
         return this.io(id, 'push', async t => {
-            if (t.offset !== t.size || t.hash.finish() !== await this.command('h', [t.temp])) {
-                throw new FileFailure('transfer_failed', 'verify_mismatch')
-            }
+            if (!t.verified) { await this.verifyUpload(t) }
             if (t.cancelled) { throw new FileFailure('cancelled') }
             t.committing = true
             await this.command('v', [t.temp, t.path])

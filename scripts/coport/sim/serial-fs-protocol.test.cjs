@@ -74,7 +74,8 @@ async function exerciseTransfer (t, upMode, disabled) {
     const path = join(dir, "data ' $中")
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     let child, owner, corrupt = false, alwaysCorrupt = false, attempts = 0
-    let onCommit, closing
+    let onHash, onCommit, closing
+    let hashes = 0, commits = 0
     const visible = []
     const session = new EventEmitter()
     function receive (data) { visible.push(session.demux.push(Buffer.from(data))) }
@@ -101,7 +102,14 @@ async function exerciseTransfer (t, upMode, disabled) {
             } else {
                 if (alwaysCorrupt && /^[a-f0-9]{4} \d+ g /.test(bytes.toString())) attempts++
                 child.stdin.write(bytes)
-                if (onCommit && /^[a-f0-9]{4} \d+ v /.test(bytes.toString())) closing = onCommit()
+                if (/^[a-f0-9]{4} \d+ h /.test(bytes.toString())) {
+                    hashes++
+                    if (onHash) closing = onHash()
+                }
+                if (/^[a-f0-9]{4} \d+ v /.test(bytes.toString())) {
+                    commits++
+                    if (onCommit) closing = onCommit()
+                }
             }
             if (done) setImmediate(done)
         },
@@ -118,11 +126,20 @@ async function exerciseTransfer (t, upMode, disabled) {
     const raw = require('node:crypto').randomBytes(70003)
     const up = await service.start('push', path, raw.length)
     await service.write(up.id, raw)
+    assert.equal(await service.verify(up.id), null)
     onCommit = () => service.close(up.id)
     await service.finish(up.id)
     assert.ok(closing)
     await closing
     onCommit = undefined
+    assert.deepEqual([hashes, commits], [1, 1])
+    const interrupted = await service.start('push', path, 0)
+    onHash = () => service.close(interrupted.id)
+    await assert.rejects(service.verify(interrupted.id), { code: 'cancelled' })
+    await closing
+    onHash = undefined
+    assert.deepEqual([hashes, commits], [2, 1])
+    assert.deepEqual(readdirSync(dir), [require('node:path').basename(path)])
     assert.deepEqual(readFileSync(path), raw)
     assert.deepEqual((await service.pathOp('list', dir)).map(e => e.name), [require('node:path').basename(path)])
     const fifo = join(dir, 'fifo')
@@ -237,17 +254,25 @@ test('real directory listing skips CR/LF records before stat or ls emits any byt
     const dir = mkdtempSync(join(tmpdir(), 'coport-names-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     for (const name of ['normal', 'prefix\nleak', 'prefix\rleak']) writeFileSync(join(dir, name), '')
+    const { symlinkSync } = require('node:fs')
     for (const list of ['stat', 'ls']) {
+        if (list === 'ls') {
+            symlinkSync('normal', join(dir, 'link'))
+            symlinkSync('normal\nleak\n', join(dir, 'multiline'))
+        }
         const caps = { list, down: 'b64', up: 'head', chunkHash: 'cksum', fileHash: 'cksum', missing: [] }
         const body = stage2('a4cd', '', caps).trimEnd().split('\n').slice(0, -1).join(' ')
-        const out = execFileSync('bash', ['-c', 'stty(){ :; }; ' + hostStat + 'R=0; ' + body],
-            { input: 'a4cd 1 l ' + protocol.quote(dir) + '\na4cd Q\n' })
+        const unavailable = list === 'ls' ? 'readlink(){ return 127; }; ' : ''
+        const out = execFileSync('bash', ['-c', 'stty(){ :; }; ' + hostStat + unavailable + 'R=0; ' + body],
+            { input: 'a4cd 1 l ' + protocol.quote(dir) + '\na4cd Q\n', env: { ...process.env, COPORT_SERIAL_FS_DISABLE_TOOLS: list === 'ls' ? 'stat,readlink' : '' } })
         const packets = []
         const demux = new ConsoleDemux('a4cd', undefined, p => packets.push(p))
         assert.equal(demux.push(Buffer.concat([Buffer.from('CoPoRt-FB1\n'), out])).length, 0)
         assert.equal(demux.finish().bytes.length, 0)
-        assert.deepEqual(packets.filter(p => p.kind === 'list').map(p => protocol.parseEntry(p.value, dir, list).name), ['normal'])
-        assert.ok(packets.some(p => p.value === 'E 1 0 2'))
+        const entries = packets.filter(p => p.kind === 'list').map(p => protocol.parseEntry(p.value, dir, list))
+        assert.deepEqual(entries.map(e => e.name).sort(), list === 'ls' ? ['link', 'normal'] : ['normal'])
+        if (list === 'ls') assert.equal(entries.find(e => e.name === 'link').isSymlink, true)
+        assert.ok(packets.some(p => p.value === 'E 1 0 ' + (list === 'ls' ? 3 : 2)))
     }
 })
 
