@@ -107,7 +107,9 @@ export class SerialProfilesService extends QuickConnectProfileProvider<SerialPro
     }
 
     async getNewTabParameters (profile: SerialProfile): Promise<NewTabParameters<SerialTabComponent> | null> {
-        profile = deepClone({ ...profile })
+        // ConfigProxy exposes options through accessors. A tab edits its own
+        // values when switching targets or accepting another session's settings.
+        profile = deepClone({ ...profile, options: { ...profile.options } })
         const rawPort = profile.options.port
         const canonicalPort = rawPort ? canonicalSerialPort(rawPort) : ''
         if (canonicalPort && rawPort !== canonicalPort && this.hostApp.platform === Platform.macOS) {

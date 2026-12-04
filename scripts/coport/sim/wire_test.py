@@ -170,6 +170,9 @@ def check_tools(env, directory, pid):
                 return None
         assert wait_for(captured) == b"half"
         assert client.call("open_serial", {"path": second_device})["path"] == second_device
+        holder = Client("coport-second-device-holder", env=env)
+        with_clients.append(holder)
+        assert holder.call("open_serial", {"path": second_device})["reused"]
         assert client.call("open_serial", {"path": device}) == {**opening, "reused": True}
         assert client.call("write_serial", {"data": "-same-client"}) == {"bytes_queued": 12}
         assert wait_for(captured) == b"-same-client"
@@ -418,8 +421,12 @@ def check_session_limit(env):
             path = os.ttyname(slave)
             assert path.startswith('/dev/ttys')
             paths.append(path)
-        for path in paths[:16]:
-            assert client.call('open_serial', {'path': path})['reused'] is False
+        for index, path in enumerate(paths[:16]):
+            holder = client
+            if index < 15:
+                holder = Client("coport-capacity-holder", env=env)
+                stack.callback(holder.close)
+            assert holder.call('open_serial', {'path': path})['reused'] is False
         assert client.call('open_serial', {'path': paths[16]}) == {
             'error': {'code': 'queue_full', 'message': 'Shared serial queue is full', 'retryable': True},
         }

@@ -1,11 +1,11 @@
-import { ConfigProvider } from 'tabby-core'
+import { altKeyName, ConfigProvider } from 'tabby-core'
 
 /** @hidden */
 export class SerialConfigProvider extends ConfigProvider {
     defaults = {
         hotkeys: {
             serial: [
-                'Alt-K',
+                `${altKeyName}-K`,
             ],
             'restart-serial-session': [],
         },

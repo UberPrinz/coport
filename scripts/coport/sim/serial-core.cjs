@@ -6,6 +6,9 @@ const { setTimeout: sleep } = require('node:timers/promises')
 const { darwinCalloutPath, SessionManager } = require('../../../dist/coport-m1/compiled/sessionManager.js')
 const { openDevice } = require('../../../dist/coport-m1/compiled/serialDevice.js')
 
+// stdout is the fixture's NDJSON channel. Keep application diagnostics on stderr.
+console.info = console.error
+
 const [, , dir, first, alias, second, scenario] = process.argv
 assert.match(realpathSync(first), /^\/dev\/ttys\d+$/)
 assert.equal(realpathSync(alias), first)

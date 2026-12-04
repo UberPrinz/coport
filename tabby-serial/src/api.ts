@@ -191,7 +191,11 @@ export class SerialSession extends BaseSession {
         }
         if (result.canonicalPath) {
             this.canonicalPath = result.canonicalPath
-            this.profile.options.port = result.canonicalPath
+            // A configured symlink can follow a re-enumerated adapter. Keep its
+            // name for retry; normalize legacy Darwin dial-in paths for display.
+            if (config.port.startsWith('/dev/tty.')) {
+                this.profile.options.port = result.canonicalPath
+            }
         }
         if (result.activeBaudrate) {
             this.profile.options.baudrate = result.activeBaudrate
