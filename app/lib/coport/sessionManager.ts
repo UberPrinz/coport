@@ -6,6 +6,9 @@ import { HeadlessTerminal } from './headlessTerminal'
 import { basename } from 'node:path'
 import { canonicalDarwinPort, openDevice, SerialDevice, serialFailure } from './serialDevice'
 import { SERIAL_BUDGET, SerialFailure, SerialHub } from './serialHub'
+import { ConsoleDemux } from './consoleDemux'
+import { PromptWatch } from './promptWatch'
+import { SerialFileService } from './serialFileService'
 import { SerialExec } from './serialExec'
 
 export { canonicalDarwinPort } from './serialDevice'
@@ -93,6 +96,16 @@ export class SerialSession extends EventEmitter {
     readonly hub: SerialHub
     readonly terminal: HeadlessTerminal
     readonly exec: SerialExec
+    readonly promptWatch = new PromptWatch()
+    demux?: ConsoleDemux
+    private fileService?: SerialFileService
+
+    get files (): SerialFileService {
+        return this.fileService ??= new SerialFileService(this)
+    }
+
+    get settingsPending (): boolean { return !!this.settingsUpdate }
+
     private buffer = Buffer.allocUnsafe(16384)
     private parsing?: Promise<void>
     private ending?: Promise<void>
@@ -214,37 +227,50 @@ export class SerialSession extends EventEmitter {
                 this.watch()
                 return
             }
-            const bytes = Buffer.from(this.buffer.subarray(0, count))
-            const evidence = this.hub.observePromptOutput(count)
-            let snapshotOffset = 0
-            const boundary = this.listenerCount('snapshot-boundary') ? (offset: number) => {
-                if (offset < count && this.listenerCount('snapshot-boundary')) {
-                    snapshotOffset = offset
-                    // The prefix belongs to the snapshot. Give the suffix its
-                    // own sequence number and deliver it in the usual output path.
-                    this.seq++
-                    this.emit('snapshot-boundary')
-                }
-            } : undefined
-            this.parsing = this.terminal.ingest(bytes, evidence, boundary).then(empty => {
-                if (!this.hub.connected) {
-                    return
-                }
-                if (evidence && empty) {
-                    this.hub.confirmEmptyPrompt(evidence.token)
-                }
-                this.hub.consumeBytesAheadOfInterrupt(count)
-                this.rememberDisplayFrame(bytes)
-                this.emit('output', { generation: this.generation, seq: ++this.seq, bytes: bytes.subarray(snapshotOffset) })
-            }).catch(() => this.onLoss()).finally(() => {
-                this.parsing = undefined
-                this.watch()
-            })
-            this.exec.receive(bytes)
-            this.watch()
+            const raw = Buffer.from(this.buffer.subarray(0, count))
+            this.displayBytesRead(this.demux?.push(raw) ?? raw, count)
         } catch {
             this.onLoss()
         }
+    }
+
+    displayBytesRead (bytes: Buffer, count = 0, seq = this.hub.writeSeq): void {
+        if (!bytes.length) {
+            this.hub.consumeBytesAheadOfInterrupt(count)
+            this.watch()
+            return
+        }
+        const evidence = this.hub.observePromptOutput(bytes.length)
+        let snapshotOffset = 0
+        const boundary = this.listenerCount('snapshot-boundary') ? (offset: number) => {
+            if (offset < bytes.length && this.listenerCount('snapshot-boundary')) {
+                snapshotOffset = offset
+                // The prefix belongs to the snapshot. Give the suffix its
+                // own sequence number and deliver it in the usual output path.
+                this.seq++
+                this.emit('snapshot-boundary')
+            }
+        } : undefined
+        this.parsing = this.terminal.ingest(bytes, evidence, boundary).then(async empty => {
+            if (!this.hub.connected) {
+                return
+            }
+            if (evidence && empty) {
+                this.hub.confirmEmptyPrompt(evidence.token)
+            }
+            if (!this.hub.leased && seq === this.hub.writeSeq) {
+                const { current_line: line } = await this.terminal.history.prompt()
+                if (seq === this.hub.writeSeq) { this.promptWatch.observe(line, seq) }
+            }
+            this.hub.consumeBytesAheadOfInterrupt(count)
+            this.rememberDisplayFrame(bytes)
+            this.emit('output', { generation: this.generation, seq: ++this.seq, bytes: bytes.subarray(snapshotOffset) })
+        }).catch(() => this.onLoss()).finally(() => {
+            this.parsing = undefined
+            this.watch()
+        })
+        this.exec.receive(bytes)
+        this.watch()
     }
 
     private rememberDisplayFrame (bytes: Buffer): void {
@@ -332,6 +358,7 @@ export class SerialSession extends EventEmitter {
     async changeBaudRate (
         baudrate: number, profileId?: string, persist?: (config: SerialConfig) => Promise<boolean>,
     ): Promise<{ baudrate: number, configRevision: number, persisted: boolean }> {
+        if (this.hub.leased) { throw new SerialFailure('busy', 'Serial file operation in progress') }
         const next = serialConfig({ ...this.config, baudrate })
         const previous = this.settingsUpdate
         this.hub.writesPaused = true
@@ -344,6 +371,7 @@ export class SerialSession extends EventEmitter {
             if (this.hub.hasPendingWrites) {
                 throw new SerialFailure('busy', 'Serial output is pending')
             }
+            if (this.hub.leased) { throw new SerialFailure('busy', 'Serial file operation in progress') }
             try {
                 await this.device.setBaudRate(next.baudrate)
             } catch (error) {
@@ -376,6 +404,7 @@ export class SerialSession extends EventEmitter {
 
     close (reason: EndReason): Promise<void> {
         if (!this.ending) {
+            this.fileService?.disconnect()
             this.clearReplies()
             this.exec.close()
             this.hub.close()

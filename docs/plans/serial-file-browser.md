@@ -34,7 +34,7 @@ MVP 由 **M1、M2、M3** 共同构成；**M0** 为已完成的前置预研，不
 | **M2 · MVP（渲染端面板接入与交互）** | 扩展 `tabby-ssh`（`SERIAL_FILE_PANEL_SCOPE = 'serial:shared'`、`FileBackend.{closedMessage,sequentialFolderDownload,confirmLargeTransfer}`、`SFTPPanelComponent` 适配）；实现 `tabby-serial/src/serialFileBackend.ts`（含 > 5 MB 预确认与耗时估算）、`SerialTabComponent` 工具栏 `Files` 按钮与租约占用提示、`<sftp-panel>` 挂载及断线重连绑定；补齐前端 L0 单测与上游白名单登记 | SFB-1、SFB-5、SFB-6；spec 验收矩阵第 4、5 行（`serial:shared` 永不淘汰与 1,000 项过滤 ≤ 16 ms、> 5 MB 预确认与取消 0 IPC） | `antigravity`（默认模型） | M1 提交 commit | 快速静态检查（typings + 插件构建 + ESLint）+ M2 定向 L0 快测（`test:ssh-term`、`tabby-serial/test/serialFileBackend.test.ts`）通过并提交 commit；**不做中间审查** |
 | **M3 · MVP（L2 仿真、L3 实机脚本与收尾全量门禁）** | 扩展 `scripts/coport/sim/shell_device.py`、新增 `scripts/coport/sim/coport_serial_fs.mjs`，构建隔离 macOS 打包应用并集中执行 1 次完整 L0–L3 矩阵（含 `[重测·收尾]` 921600 实机基准、115200 限速基准、BusyBox 降级、既有 SSH/ADB 与 MCP 回归、`npm run lint`/`build`/`check-upstream-diff.mjs`），产出客观证据与 L4 人工操作清单 | SFB-1 ~ SFB-7 全部 L0–L3 矩阵行（含 `[重测·收尾]`） | `codex`（`gpt-6.2-astra`） | M2 提交 commit；L3 阶段参考板串口空闲 | 全部 L0–L3 与合并前门禁通过并提交 commit，附同 commit 客观证据返回编排方进入统一审查（R1）→ G3（L4）→ G4（汇总 PR 与 CI） |
 
-### 当前里程碑：M1 · 主进程协议与串口文件引擎
+### M1 · 主进程协议与串口文件引擎交付范围
 
 - 执行边界：覆盖 `app/lib/coport/*`、`app/lib/index.ts`、`scripts/coport/sim/{build-fixtures.mjs,serial-arbitration.test.cjs,serial-fs-protocol.test.cjs,serial-fs-demux.test.cjs,serial-fs-mcp.test.cjs}` 与 `docs/coport/upstream-changes.md`（主进程部分）；不修改 `tabby-serial`/`tabby-ssh` 渲染端组件。
 - 设计与验收就绪：spec 中架构、租约状态机、分流规则、`coport-serial-fs:*` 完整契约、错误码、场景规则及 L0/L1 验收行均已定稿且经 M0 实机验证无缺口。
@@ -49,8 +49,8 @@ MVP 由 **M1、M2、M3** 共同构成；**M0** 为已完成的前置预研，不
 | 里程碑 | 当前状态与实际结果 | 起止 commit／证据／交付记录／汇总 MR | 下一动作与负责方 |
 |---|---|---|---|
 | M0 | 已完成准出：P1（50 轮 0 B 泄漏、438/438 与 436/436 完整透传、环境 4/4 一致、看门狗 10.32 s、`/etc` 51.9 ms、`/usr/bin` 364.2 ms）与 P2（随机下载 61.23 / 文本下载 217.09 / 随机原始上传 76.70 KiB/s、0% 重传、零 `0x03` 取消 ≤ 0.83 s）全部 PASS | 证据：[docs/delivery/serial-file-browser-pre-research.md](../delivery/serial-file-browser-pre-research.md)、探针 [scripts/coport/probe/serial_fs_poc.py](../../scripts/coport/probe/serial_fs_poc.py) | 随定版 spec 与 plan 一起提交基线 commit |
-| M1 | 待启动 | 交付记录待建立：`docs/delivery/serial-file-browser-M1.md` | 由编排方派发 `codex`（`gpt-6.2-astra`）执行 M1 |
+| M1 | 已交付主进程租约、分流、板端协议、文件引擎与 IPC，定向 L0/L1、webpack、ESLint 与白名单通过 | 起点 `2b76432d`，终点为首次加入 [M1 交付记录](../delivery/serial-file-browser-M1.md) 的提交 | 编排方交接 M2 给 `antigravity` |
 | M2 | 待 M1 提交后启动 | 交付记录待建立：`docs/delivery/serial-file-browser-M2.md` | M1 完成后派发 `antigravity`（默认模型）执行 M2 |
 | M3 | 待 M2 提交后启动 | 交付记录待建立：`docs/delivery/serial-file-browser-M3.md` | M2 完成后派发 `codex`（`gpt-6.2-astra`）执行 M3 与收尾全量 L0–L3 |
 
-MVP 进展：M0 实机预研已准出，方案与交付计划已定版；尚缺 M1–M3 工程交付、统一独立审查、G3 真机验收与 G4 汇总 PR。
+MVP 进展：M0 实机预研已准出，方案与交付计划已定版；M1 主进程已交付，尚缺 M2–M3 工程交付、统一独立审查、G3 真机验收与 G4 汇总 PR。

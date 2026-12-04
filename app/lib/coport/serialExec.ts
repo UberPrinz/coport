@@ -3,6 +3,8 @@ import { performance } from 'node:perf_hooks'
 import { PromptTracker } from './promptTracker'
 import { SerialFailure, SerialHub } from './serialHub'
 
+export const PROMPT_LINE = /[#$] *$/
+
 export class ExecFailure extends Error {
     constructor (public readonly code: string, message: string, public readonly details?: object) {
         super(message)
@@ -118,8 +120,10 @@ export class SerialExec {
 
     constructor (private hub: SerialHub, private prompt: () => Promise<{ text: string, current_line: string }>) {}
 
-    private runningOperation (): boolean {
-        return !!(this.active ?? this.preparing) || this.checking
+    get fullscreen (): boolean { return this.alternate }
+
+    runningOperation (): boolean {
+        return this.hub.leased || !!(this.active ?? this.preparing) || this.checking
     }
 
     private reason (): string | undefined {
@@ -233,7 +237,7 @@ export class SerialExec {
         if (this.reason() === undefined) {
             return true
         }
-        if (!/[#$] *$/.test(input.current_line)) {
+        if (!PROMPT_LINE.test(input.current_line)) {
             throw busy('not_at_prompt')
         }
         return new Promise((resolve, reject) => {

@@ -4,7 +4,7 @@
 
 | 上游文件 | Coport 改动 |
 |---|---|
-| `app/lib/index.ts` | 注册主进程串口、ADB 与文件面板状态 IPC、MCP host 及安全退出流程，注入设备串口参数账本，处理后台启动和隔离数据目录，避免隔离启动改写宿主协议注册；合并 Finder 路径并在首窗或后台唤醒后投递目录命令 |
+| `app/lib/index.ts` | 注册主进程串口、串口文件、ADB 与文件面板状态 IPC、MCP host 及安全退出流程，注入设备串口参数账本，处理后台启动和隔离数据目录，避免隔离启动改写宿主协议注册；合并 Finder 路径并在首窗或后台唤醒后投递目录命令 |
 | `app/lib/app.ts`、`app/lib/window.ts`、`tabby-electron/src/services/hostApp.service.ts` | 菜单、托盘和窗口使用打包后的名称。移除主进程自动更新器。目录投递等待渲染器就绪和处理回执，跳过关窗中的窗口并在投递中断时重选。主窗口主 frame 可触发 Shell 集成变更广播 |
 | `app/lib/cli.ts`、`app/lib/urlHandler.ts`、`app/lib/yargs.d.ts` | 支持多目录 `open` 与 `--split` / `--new-tab`，保留 `--` 之后的字面路径和旧目录 URL |
 | `app/lib/coport/openPathQueue.ts`、`app/lib/coport/localDirectoryService.ts`、`app/lib/coport/localDirectoryIpc.ts` | 外部路径批处理、目录解析与 Downloads 扫描均采用有界并发。含 `..` 的路径保留文件系统遍历语义。IPC 校验主窗口和主 frame |

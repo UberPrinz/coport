@@ -32,6 +32,7 @@ import { loadConfig } from './config'
 // coport: Serial state belongs to the main process and survives renderer teardown.
 import { SessionManager } from './coport/sessionManager'
 import { SerialSettingsStore } from './coport/serialSettingsStore'
+import { installSerialFileIpc } from './coport/serialFileIpc'
 import { installSerialIpc } from './coport/serialIpc'
 import { McpHost } from './coport/mcpHost'
 import { AdbService } from './coport/adbService'
@@ -66,14 +67,23 @@ const background = process.argv.includes('--coport-background')
 
 let quitting = false
 let servicesStopped = false
+let stopSerialTransfers: (() => Promise<void>) | undefined = undefined
 let stopAdbTransfers: (() => Promise<void>) | undefined = undefined
+async function stopSerial (): Promise<void> {
+    try {
+        await stopSerialTransfers?.()
+    } finally {
+        await serial.shutdown()
+    }
+}
+
 // coport: Leave serial intact if the renderer cancels the quit request.
 app.on('will-quit', event => {
     if (!servicesStopped) {
         event.preventDefault()
         if (!quitting) {
             quitting = true
-            void Promise.allSettled([mcp?.stop(), serial.shutdown(), stopAdbTransfers?.()]).then(() => {
+            void Promise.allSettled([mcp?.stop(), stopSerial(), stopAdbTransfers?.()]).then(() => {
                 servicesStopped = true
                 app.quit()
             })
@@ -142,7 +152,7 @@ async function start (): Promise<void> {
 
     try {
         application.init()
-        installSerialIpc(serial, new SerialSettingsStore(join(app.getPath('userData'), 'coport-serial-settings.json')))
+        stopSerialTransfers = installSerialFileIpc(installSerialIpc(serial, new SerialSettingsStore(join(app.getPath('userData'), 'coport-serial-settings.json'))))
         stopAdbTransfers = installAdbIpc(adb)
         installFilePanelStateIpc()
         installLocalDirectoryIpc(isolatedDir)

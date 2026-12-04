@@ -12,6 +12,7 @@ execFileSync(process.execPath, [
     'node_modules/typescript/bin/tsc', '--target', 'es2022', '--module', 'commonjs', '--skipLibCheck',
     '--esModuleInterop', '--outDir', output, 'app/lib/coport/sessionManager.ts', 'app/lib/coport/mcpHost.ts',
     'app/lib/coport/serialSettingsStore.ts', 'app/lib/coport/serialIpc.ts',
+    'app/lib/coport/serialFileIpc.ts',
 ], options)
 for (const file of ['app/lib/coport/history.js', 'app/dist/coport-queued-read.node']) {
     copyFileSync(join(repo, file), join(repo, output, file.split('/').at(-1)))
