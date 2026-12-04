@@ -8,6 +8,7 @@ import { createRequire } from 'node:module'
 import { basename, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { gzipSync } from 'node:zlib'
 import { parseArgs } from 'node:util'
 import { evaluate, renderer, waitFor } from './renderer.mjs'
 
@@ -200,6 +201,18 @@ async function filter () {
     assert.equal(stats.lists, 0)
     assert.ok(stats.ms <= 16)
 }
+function logSample (size) {
+    const levels = ['INFO', 'WARN', 'DEBUG']
+    let text = ''
+    for (let seq = 0; text.length < size; seq++) {
+        const trace = hash(String(seq)).slice(0, 24)
+        text += `seq=${seq} level=${levels[seq % levels.length]} service=serial event=transfer status=ready trace=${trace}\n`
+    }
+    return Buffer.from(text.slice(0, size))
+}
+
+const kibPerSecond = (bytes, durationMs) => bytes / 1024 / (durationMs / 1000)
+
 async function bench () {
     const path = join(base, 'bench')
     const bytes = randomBytes(262144)
@@ -209,30 +222,36 @@ async function bench () {
     const received = await download(path, bytes.length)
     const end = performance.now()
     assert.equal(hash(received), hash(bytes))
-    const up = bytes.length / (middle - start), down = bytes.length / (end - middle)
-    console.log(JSON.stringify({ baud, rate: Number(values.rate), bytes: bytes.length, uploadKBps: up, downloadKBps: down }))
+    const up = kibPerSecond(bytes.length, middle - start), down = kibPerSecond(bytes.length, end - middle)
+    console.log(JSON.stringify({ baud, rate: Number(values.rate), bytes: bytes.length, uploadKiBps: up, downloadKiBps: down }))
     assert.ok(up >= (board ? 4.5 : 40))
     assert.ok(down >= (board ? 5 : 45))
     if (!board) {
-        const text = Buffer.alloc(262144, 97)
+        const text = logSample(bytes.length)
+        const gzipRatio = text.length / gzipSync(text, { level: 1 }).length
+        assert.ok(gzipRatio >= 3 && gzipRatio <= 5, String(gzipRatio))
         await upload(path, text)
         const t = performance.now()
         const downloaded = await download(path, text.length)
-        const compressedKBps = text.length / (performance.now() - t)
+        const compressedKiBps = kibPerSecond(text.length, performance.now() - t)
         assert.equal(hash(downloaded), hash(text))
-        console.log(JSON.stringify({ compressedKBps }))
-        assert.ok(compressedKBps >= 80)
+        console.log(JSON.stringify({ compressedKiBps, gzipRatio }))
+        assert.ok(compressedKiBps >= 80)
         for (const [count, limit] of [[100, 500], [512, 2000]]) {
             const directory = join(base, 'items-' + count)
             const prep = await shell(`mkdir ${directory} && (cd ${directory}; i=0; while [ "$i" -lt ${count} ]; do : > "$i"; i=$((i+1)); done) && echo ready`)
             assert.equal(prep.text, 'ready')
             await ipc('open', { probe: true })
-            const before = performance.now()
-            const entries = await ipc('list', { path: directory })
-            const elapsed = performance.now() - before
-            console.log(JSON.stringify({ entries: entries.length, elapsedMs: elapsed }))
-            assert.equal(entries.length, count)
-            assert.ok(elapsed <= limit)
+            const samplesMs = []
+            for (let i = 0; i < 5; i++) {
+                const before = performance.now()
+                const entries = await ipc('list', { path: directory })
+                samplesMs.push(performance.now() - before)
+                assert.equal(entries.length, count)
+            }
+            const medianMs = [...samplesMs].sort((a, b) => a - b)[2]
+            console.log(JSON.stringify({ entries: count, samplesMs, medianMs }))
+            assert.ok(medianMs <= limit)
         }
     }
     await ipc('unlink', { path })
@@ -476,39 +495,65 @@ async function busy () {
         await idle()
     }
     await idle()
-    const before = await control('status')
-    await control('emit', { text: '\r\nlogin: ' })
-    await check(/login required/)
-    await control('emit', { text: '\r\n# ' })
+    const before = board && await control('status')
+    if (board) {
+        await control('emit', { text: '\r\nlogin: ' })
+        await check(/login required/)
+        await control('emit', { text: '\r\n# ' })
+        await resume()
+        await control('emit', { text: '\x1b[?1049h' })
+        await check(/fullscreen/)
+        await control('emit', { text: '\x1b[?1049l\r\n# ' })
+        await resume()
+    }
+    const partial = 'echo '
+    await sendInput(partial)
+    try { await check(/pending terminal input/) }
+    finally { await sendInput('\x7f'.repeat(partial.length) + '\r') }
     await resume()
-    await control('emit', { text: '\x1b[?1049h' })
-    await check(/fullscreen/)
-    await control('emit', { text: '\x1b[?1049l\r\n# ' })
-    await resume()
-    await sendInput('echo pending')
-    await check(/pending terminal input/)
-    await sendInput('\r')
-    await resume()
-    await sendInput(' (exec tail -f /dev/null)\r')
-    await sleep(300)
+    // Opening Files allows 1.5 s idle plus 1.5 s after the probe.
+    await sendInput('sleep 4\r')
     await check(/no shell prompt/)
-    await control('stop-tail')
+    await waitFor(async () => /[#$]\s*$/.test((await tool('read_terminal')).current_line))
     await resume()
     await shell('echo ready')
     await waitFor(async () => {
         const current = (await tool('read_terminal')).current_line
-        return /#\s*$/.test(current) && (await tool('prepare_shell')).prepared
+        return /[#$]\s*$/.test(current) && (await tool('prepare_shell')).prepared
     })
-    const ai = tool('exec', { command: 'sleep 3' })
+    const ai = tool('exec', { command: 'sleep 2' })
     void ai.catch(() => {})
     await sleep(350)
     await check(/AI command/)
     await ai
     await resume()
-    assert.equal((await control('status')).interrupts, before.interrupts)
+    if (board) assert.equal((await control('status')).interrupts, before.interrupts)
 }
 async function deferred () {
     const path = join(base, 'deferred')
+    if (!board) {
+        const bytes = randomBytes(262144)
+        const { id } = await ipc('push', { path, size: bytes.length })
+        const command = 'echo CPFB_L3_DEF\r'
+        const output = /^CPFB_L3_DEF$/m
+        try {
+            for (let offset = 0; offset < bytes.length; offset += 65536) {
+                const encoded = bytes.subarray(offset, offset + 65536).toString('base64')
+                await js(`request('write', { id: ${JSON.stringify(id)}, bytes: Buffer.from('${encoded}', 'base64') })`)
+                if (offset === 0) {
+                    await sendInput(command)
+                    await waitFor(() => js(`tab().fileState?.deferredInputBytes === ${command.length}`))
+                    assert.doesNotMatch(await visible(), output)
+                }
+            }
+            await ipc('finish', { id })
+        } finally { await ipc('close', { id }) }
+        await idle()
+        await waitFor(async () => output.test(await visible()))
+        assert.equal((await shell('sha256sum < ' + path)).text.split(/\s+/)[0], hash(bytes))
+        await ipc('unlink', { path })
+        return
+    }
     const { id } = await ipc('push', { path, size: 1 })
     try {
         await sendInput("printf 'ONE%s\\n' 101\r")
@@ -543,6 +588,20 @@ async function disconnect () {
     const count = errors()
     await sleep(1200)
     assert.equal(errors(), count, 'Detached session continued scheduling work')
+
+    await idle()
+    await control('hold-bootstrap')
+    const opening = assert.rejects(ipc('open', { probe: true }), /channel_lost/)
+    // Observe the rejection immediately even if waiting for the fixture fails first.
+    void opening.catch(() => {})
+    await waitFor(async () => (await control('status')).bootstrapAck, 2000)
+    assert.equal((await control('status')).restored, false)
+    await control('disconnect')
+    await opening
+    await waitFor(async () => (await control('status')).restored, 14000)
+    device = (await control('reconnect')).path
+    await reconnect()
+    console.log(JSON.stringify({ bootstrapDisconnect: 'after ACK', termiosRestored: true }))
 }
 async function degrade () {
     await idle()
@@ -636,7 +695,8 @@ try {
             assert.equal((await shell('rm -rf ' + base + ' && test ! -e ' + base + ' && echo clean')).text, 'clean')
             assert.equal((await shell('stty -g')).text, initialStty)
             await waitFor(async () => (await tool('read_terminal')).current_line.trimEnd() === initialPrompt)
-            console.log(JSON.stringify({ removedDirectory: base, sttyRestored: true, promptRestored: true }))
+            assert.equal((await shell('for d in /tmp/cpfb-l3-*; do test ! -e "$d" || echo "$d"; done')).text, '')
+            console.log(JSON.stringify({ removedDirectory: base, boardTempTreeEmpty: true, sttyRestored: true, promptRestored: true }))
         }
     } finally {
         try {

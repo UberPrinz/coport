@@ -1,8 +1,26 @@
 # 串口文件浏览器 M3 交付记录
 
-2026-12-04，macOS arm64 隔离签名包通过 L0–L3。L2 覆盖 15 个场景，L3 在 FTDI 串口 `/dev/cu.usbserial-A45P861Z`（921600，8N1，无流控）运行 7 个场景。等待 dev-flow 统一独立审查，随后进入 G3。
+2026-12-04，R1 修复轮次覆盖 F1–F11。以下指标来自 R1-Fix-C 的 macOS arm64 隔离签名包、115200 限速 PTY 和 921600 实机（FTDI `/dev/cu.usbserial-A45P861Z`，8N1，无流控）。
 
-分支为 `UberPrinz/serial_file_browser`，目标为 `main`，M3 起点为 `8ce868c72979dc80be9b0718aad2026eea448b01`。被测提交是首次添加本记录的提交，可在仓库根目录运行 `git log -1 --diff-filter=A --format=%H -- docs/delivery/serial-file-browser-M3.md` 取得完整 SHA。当前工作区的 `dist/m3-gates/` 保留收尾日志，其下以完整 SHA 命名的目录保存提交后复验的各命令输出及 `results.jsonl`。
+分支为 `UberPrinz/serial_file_browser`，目标为 `main`。M3 首轮提交为 `2565f761`。通过 `git log -1 --format=%H --fixed-strings --grep="完成 R1-Fix-C 吞吐"` 可取得本次复验提交。工作区 `dist/m3-gates/r1-fix-c/` 保留各次运行日志与退出码，`final/` 保留最终 L2、wire 与 SSH/ADB 运行。
+
+## R1 修复轮次记录
+
+| 审查项 | 修复提交 | 关闭依据 |
+|---|---|---|
+| F1 吞吐单位 | R1-Fix-C | L2、L3 端到端随机上传和下载以及 L3 压缩下载均按 KiB/s 断言 |
+| F2 引导中断 | `90b0a4ae`、R1-Fix-C | L1 部分脚本超时丢弃；L2 收到 Stage-1 ACK 且关闭回显后断线，板端恢复原 termios，重连可列目录 |
+| F3 特殊节点 | `90b0a4ae` | L1 覆盖下载源类型、零长度伪文件有界读取以及上传准备和提交时的目标类型检查 |
+| F4 低速引导 | `90b0a4ae` | L1 覆盖 4800 baud 与独立 ACK/R/Z 应答时限 |
+| F5 上传提交时取消 | `90b0a4ae`、`3306046c` | 后端等待板端提交结果，前端锁定提交态；定向测试覆盖成功、取消和错误分支 |
+| F6 低速取消 | `90b0a4ae` | 9600 baud 定向测试仅排空当前片，2 秒内释放 |
+| F7 目录内大文件软链 | `3306046c` | 真实共享面板按软链目标大小预确认，覆盖坏链与循环目录 |
+| F8 CR/LF 文件名 | `90b0a4ae` | stat/ls 列表回归覆盖编码前跳过与跳过计数 |
+| F9 基准代表性 | R1-Fix-C | 固定日志样本用序号、级别和序号 SHA-256 的前 24 个十六进制字符生成；整文件 gzip -1 压缩比须在 3–5×，两种目录各测 5 次 |
+| F10 真实面板入口 | `3306046c` | 共享面板收发和目录入口覆盖取消确认后零传输 IPC |
+| F11 实机忙碌与暂存 | R1-Fix-C | MCP 执行 `sleep 2`、输入半行并退格后提交空行、前台 `sleep 4` 三种情形触发对应忙碌提示，重试后恢复；256 KiB 上传中暂存的命令在租约释放后独立输出 `CPFB_L3_DEF` |
+
+前台命令持续 4 秒，以覆盖打开 Files 时的 1.5 秒静默等待和回车探测后至多 1.5 秒等待。两条 sleep 均自然结束。
 
 ## 交付改动
 
@@ -12,46 +30,48 @@
 
 ## 验收结果
 
-吞吐按用户数据字节数除以整次上传或下载的墙钟时间计算，单位 KB/s 为 1,000 B/s。随机数据和可压缩数据各为 262,144 B。
+吞吐按用户数据字节数除以整次上传或下载的墙钟时间计算，单位 KiB/s 为 1,024 B/s。随机数据和可压缩数据各为 262,144 B。
 
 | 测量项 | L2 · 115200（11520 B/s 仿真） | L3 · 921600 实机 | 门槛 |
 |---|---:|---:|---|
-| 随机下载 | 6.18 KB/s | 58.86 KB/s | ≥5 / ≥45 KB/s |
-| 随机上传 | 9.15 KB/s | 77.28 KB/s | ≥4.5 / ≥40 KB/s |
-| 可压缩下载 | — | 722.57 KB/s | ≥80 KB/s |
-| 100 项 / 512 项列表 | — | 64.86 / 220.44 ms | ≤500 / ≤2,000 ms |
-| 上传 / 下载中途取消 | 0.722 / 1.598 s | 0.496 / 0.879 s | 每次 ≤3.0 s |
-| 后台日志 | 37/37 行 | 15/15 行 | 每个序号均到达显示字节流、终端画面和 MCP 读取的 headless 历史，协议泄漏 0 B |
-| 租约释放 / 控制路径 0x03 | 20 次 / 0 | 18 次 / 0 | 0 个控制中断 |
+| 随机下载 | 6.65 KiB/s | 57.43 KiB/s | ≥5 / ≥45 KiB/s |
+| 随机上传 | 10.13 KiB/s | 74.80 KiB/s | ≥4.5 / ≥40 KiB/s |
+| 可压缩下载 | — | 246.05 KiB/s（4.207×） | ≥80 KiB/s |
+| 100 项 / 512 项列表 | — | 63.92 / 221.43 ms（中位数） | ≤500 / ≤2,000 ms |
+| 上传 / 下载中途取消 | 0.674 / 1.541 s | 0.495 / 0.878 s | 每次 ≤3.0 s |
+| 后台日志 | 37/37 行 | 14/14 行 | 每个序号均到达显示字节流、终端画面和 MCP 读取的 headless 历史，协议泄漏 0 B |
+| 租约释放 / 控制路径 0x03 | 20 次 / 0 | 22 次 / 0 | 0 个控制中断 |
 
-- L2 连接 5 s 发出 0 B，键盘钻取和路径栏编辑通过。初始目录逐级回退并显示提示，手动跳转失败保留列表。1,000 项过滤耗时 1.60 ms，列表 IPC 为 0。
+- L2 连接 5 s 发出 0 B，键盘钻取和路径栏编辑通过。初始目录逐级回退并显示提示，手动跳转失败保留列表。1,000 项过滤耗时 1.00 ms，列表 IPC 为 0。
 - 被动判定发送 0 个探测字节，温和探测只发 1 个回车。L2 五种忙碌状态均显示重试，租约期间输入按序执行，超过 4 KiB 有提示。不同串口及隔离进程重启后恢复 `serial:shared` 的收藏、最近与上次目录。
 - L2、L3 均完成 0 B、1 B、256 KiB 文件传输及嵌套目录双向传输，SHA-256 均匹配。取消后原文件内容完整，两端临时文件已清理。屏蔽 gzip、stat、rz 后重走目录及收发操作，实机选用 ls 和无压缩 Base64。
-- L2 损坏一个分片后自动重传成功。连续四次损坏返回 `chunk_retry_exhausted`，下载目标保持原内容。无进展 30.008 s 返回 `stalled`。模拟拔线 1 s 内显示断开提示与重试，看门狗恢复板端终端设置，重连后恢复列表。
-- L3 操作前后 `pwd`、环境排序摘要、退出状态及 `stty -g` 一致，返回提示符后命令立即执行。已停止日志注入进程并验证 PID 退出。清理断言确认本轮 `/tmp/cpfb-l3-U0VRFl` 已移除，原 termios 与原提示符恢复。
+- L2 损坏一个分片后自动重传成功。连续四次损坏返回 `chunk_retry_exhausted`，下载目标保持原内容。无进展 30.010 s 返回 `stalled`。模拟拔线 1 s 内显示断开提示与重试，看门狗恢复板端终端设置，重连后恢复列表。
+- L3 操作前后 `pwd`、环境排序摘要、退出状态及 `stty -g` 一致，返回提示符后命令立即执行。已停止日志注入进程并验证 PID 退出。清理断言确认本轮 `/tmp/cpfb-l3-msKtxl` 已移除，板端无匹配的临时树，原 termios 与原提示符恢复；退出后 lsof 显示串口无持有者。
 
-## 命令与退出状态
+L3 的 100 项列表五次分别为 63.76、64.31、63.87、64.82、63.92 ms；512 项分别为 221.43、224.48、221.51、220.42、218.80 ms。
 
-在仓库根目录执行，耗时为本工作区收尾实测墙钟时间（取整）。以下命令使用 Bash，`APP="$PWD/dist/coport-serial-fs/mac-arm64/Coport.app"`。插件预打包内层使用本机 npm 缓存的 Yarn Classic 和离线包缓存，通过临时 PATH 提供 yarn。首次未提供 yarn 时脚本返回 0 而插件缺依赖，故最终验收同时核对安装日志、应用启动和 SSH/ADB 实际操作。
+## R1-Fix-C 命令与退出状态
+
+在仓库根目录执行，耗时为本工作区收尾实测墙钟时间（取整）。以下命令使用 Bash，`APP="$PWD/dist/coport-serial-fs/mac-arm64/Coport.app"`。插件预打包内层使用本机 npm 缓存的 Yarn Classic 和离线包缓存，通过临时 PATH 提供 yarn。已在隔离包中核对 13 个桌面内置插件及其生产依赖的 package.json，共 40 个包；另一个 tabby-web 仅参与 typings。首次 SSH/ADB 回归在渲染器等待删除操作时超时（退出 1），同一签名包与夹具复跑退出 0，原日志保留于 shells.log。
 
 | 门禁命令 | 退出码 | 耗时 |
 |---|---:|---:|
-| `node scripts/coport/build-native.mjs` | 0 | 3 s |
-| 逐个内置插件执行下列 typings 命令（14 个） | 0 | 11 s |
-| `node scripts/build-modules.mjs` | 0 | 约 25 s |
-| `node scripts/prepackage-plugins.mjs` | 0 | 3 s |
-| `COPORT_ELECTRON_DIST=/Users/shenyue/project/coport-tabby/dist/coport-m0/electron COPORT_BUILD_OUTPUT="$PWD/dist/coport-serial-fs" ARCH=arm64 node scripts/build-macos.mjs` | 0 | 37 s |
+| `node scripts/coport/build-native.mjs` | 0 | 2 s |
+| 逐个内置插件执行下列 typings 命令（14 个） | 0 | 10 s |
+| `node scripts/build-modules.mjs` | 0 | 29 s |
+| `node scripts/prepackage-plugins.mjs` | 0 | 4 s |
+| `COPORT_ELECTRON_DIST=/Users/shenyue/project/coport-tabby/dist/coport-m0/electron COPORT_BUILD_OUTPUT="$PWD/dist/coport-serial-fs" ARCH=arm64 node scripts/build-macos.mjs` | 0 | 45 s |
 | `codesign --verify --deep --strict "$APP"` | 0 | <1 s |
-| `node scripts/coport/sim/build-fixtures.mjs` | 0 | 3 s |
-| `node --test scripts/coport/sim/{serial-fs-protocol,serial-fs-demux,serial-arbitration,serial-fs-mcp,mcp-peer-uid}.test.cjs` | 0 | 3 s，27/27 |
-| `npm run test:ssh-term` | 0 | <1 s，48/48 |
-| `npm run test:unit` | 0 | 约 1 s，21/21 |
+| `node scripts/coport/sim/build-fixtures.mjs` | 0 | 4 s |
+| `node --test scripts/coport/sim/{serial-fs-protocol,serial-fs-demux,serial-arbitration,serial-fs-mcp,mcp-peer-uid}.test.cjs` | 0 | 30 s，32/32 |
+| `npm run test:ssh-term` | 0 | 1 s，49/49 |
+| `npm run test:unit` | 0 | <1 s，28/28 |
 | `python3 -B scripts/coport/sim/wire_test.py "$APP"` | 0 | 9 s，6 个 MCP 工具契约、Swift 快照、会话上限及断线后零写入 |
-| `python3 -B scripts/coport/sim/coport_shells.py "$APP"` | 0 | 20 s，SSH/ADB 与四种终端同窗 |
-| `python3 -B scripts/coport/sim/serial_exec.py "$APP" all` | 0 | 52 s，原仿真 shell 的 MCP 执行回归 |
-| 下列 L2 全场景命令 | 0 | 347 s，15/15 |
-| 下列 L3 实机命令 | 0 | 62 s，7/7 |
-| `./node_modules/.bin/eslint --ext ts */src */lib` | 0 | 13 s |
+| `python3 -B scripts/coport/sim/coport_shells.py "$APP"` | 0 | 24 s，SSH/ADB 与四种终端同窗 |
+| `python3 -B scripts/coport/sim/serial_exec.py "$APP" all` | 0 | 48 s，原仿真 shell 的 MCP 执行回归 |
+| 下列 L2 全场景命令 | 0 | 331 s，15/15 |
+| 下列 L3 实机命令 | 0 | 79 s，9/9 |
+| `./node_modules/.bin/eslint --ext ts */src */lib` | 0 | 21 s |
 | `node scripts/coport/check-upstream-diff.mjs` | 0 | <1 s |
 
 ```bash
@@ -63,7 +83,7 @@ node scripts/coport/sim/coport_serial_fs.mjs "$APP" \
 
 node scripts/coport/sim/coport_serial_fs.mjs "$APP" \
   --device /dev/cu.usbserial-A45P861Z --baud 921600 \
-  --scenario coexist,env-intact,probe,transfer,cancel,degrade,bench
+  --scenario coexist,env-intact,probe,busy,deferred-input,transfer,cancel,degrade,bench
 ```
 
 ## G3（L4）真机人工操作清单

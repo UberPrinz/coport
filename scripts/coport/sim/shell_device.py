@@ -61,6 +61,8 @@ class ShellDevice:
         self.corrupt = 0
         self.corrupted_chunk = False
         self.marker_tail = b''
+        self.bootstrap_offset = None
+        self.bootstrap_ack = False
         self.inject = False
         self.sequence = 0
         self.master, self.slave = pty.openpty()
@@ -99,8 +101,12 @@ class ShellDevice:
                     return
                 if source == self.master:
                     self.captured.extend(data); destination = self.shell_master
+                    if self.bootstrap_ack: continue  # Withhold Stage 2 until the simulated unplug.
                 else:
                     self.output.extend(data); destination = self.master
+                    if self.bootstrap_offset is not None and b'\nCoPoRt-FB1\r\n' in self.output[self.bootstrap_offset:]:
+                        self.bootstrap_ack = True
+                        self.bootstrap_offset = None
                     if self.corrupt:
                         # Marker bytes may straddle any two kernel reads.
                         window = self.marker_tail + data
@@ -183,9 +189,12 @@ def main():
                 board.paused_until = time.monotonic() + request['seconds']
             elif op == 'corrupt':
                 board.corrupt = request['count']
+            elif op == 'hold-bootstrap':
+                board.bootstrap_offset = len(board.output)
             elif op == 'disconnect':
                 board.unplug()
             elif op == 'reconnect':
+                board.bootstrap_ack = False
                 board.reconnect()
             elif op == 'stop-tail':
                 pgid = os.tcgetpgrp(board.shell_master)
@@ -208,7 +217,7 @@ def main():
             print(json.dumps({'writes': len(board.captured), 'seq': board.sequence,
                               'interrupts': board.captured.count(3),
                               'path': board.path, 'restored': termios.tcgetattr(board.console) == board.termios_before,
-                              'prefix': board.captured[:32].hex(), 'remaining': board.corrupt}), flush=True)
+                              'bootstrapAck': board.bootstrap_ack, 'prefix': board.captured[:32].hex(), 'remaining': board.corrupt}), flush=True)
     finally:
         board.close()
 
