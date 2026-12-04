@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import * as nodeModule from 'node:module'
 import { describe, it } from 'node:test'
 import { Subject } from 'rxjs'
-import { FileDownload, FileUpload } from '../../tabby-core/src/api/platform.ts'
+import { DirectoryDownload, DirectoryUpload, FileDownload, FileUpload } from '../../tabby-core/src/api/platform.ts'
 import type { MessageBoxOptions, MessageBoxResult } from '../../tabby-core/src/api/platform.ts'
+import type { SFTPFile } from '../../tabby-ssh/src/session/sftp.ts'
 import {
     cancelPendingFileUpload,
     isSFTPChannelClosedError,
@@ -18,6 +20,79 @@ import {
 } from '../src/serialFileBackend.ts'
 import type { SerialFileInvoker } from '../src/serialFileBackend.ts'
 
+const platformModuleUrl = new URL('../../tabby-core/src/api/platform.ts', import.meta.url).href
+const contextMenuModuleUrl = new URL('../../tabby-ssh/src/api/contextMenu.ts', import.meta.url).href
+
+nodeModule.registerHooks({
+    resolve (specifier, context, nextResolve) {
+        if (specifier === 'tabby-core') {
+            return { url: 'sftp-panel-test-stub:tabby-core', shortCircuit: true }
+        }
+        if (specifier === '@angular/core') {
+            return { url: 'sftp-panel-test-stub:angular-core', shortCircuit: true }
+        }
+        if (specifier === '@ng-bootstrap/ng-bootstrap') {
+            return { url: 'sftp-panel-test-stub:ng-bootstrap', shortCircuit: true }
+        }
+        if (specifier === '../api' && context.parentURL?.endsWith('/tabby-ssh/src/components/sftpPanel.component.ts')) {
+            return { url: contextMenuModuleUrl, shortCircuit: true }
+        }
+        return nextResolve(specifier, context)
+    },
+    load (url, context, nextLoad) {
+        if (url === 'sftp-panel-test-stub:tabby-core') {
+            return {
+                format: 'module',
+                shortCircuit: true,
+                source: `
+                    export { FileTransfer, FileDownload, DirectoryDownload, FileUpload, DirectoryUpload, PlatformService } from ${JSON.stringify(platformModuleUrl)}
+                    export class BaseComponent {}
+                    export class SubscriptionContainer {
+                        constructor () { this.subscriptions = [] }
+                        addSubscription (s) { this.subscriptions.push(s) }
+                        subscribe (observable, handler) { this.subscriptions.push(observable.subscribe(handler)) }
+                        cancelAll () { for (const s of this.subscriptions) s.unsubscribe(); this.subscriptions = [] }
+                    }
+                `,
+            }
+        }
+        if (url === 'sftp-panel-test-stub:angular-core') {
+            return {
+                format: 'module',
+                shortCircuit: true,
+                source: `
+                    const noopDecorator = () => () => undefined
+                    export const Component = noopDecorator
+                    export const HostBinding = noopDecorator
+                    export const HostListener = noopDecorator
+                    export const Inject = noopDecorator
+                    export const Input = noopDecorator
+                    export const Optional = noopDecorator
+                    export const Output = noopDecorator
+                    export const ViewChild = noopDecorator
+                    export class EventEmitter {
+                        emit () {}
+                        next () {}
+                    }
+                `,
+            }
+        }
+        if (url === 'sftp-panel-test-stub:ng-bootstrap') {
+            return {
+                format: 'module',
+                shortCircuit: true,
+                source: `
+                    export class NgbModal {}
+                    export class NgbActiveModal {}
+                `,
+            }
+        }
+        return nextLoad(url, context)
+    },
+})
+
+const { SFTPPanelComponent } = await import('../../tabby-ssh/src/components/sftpPanel.component.ts')
+
 class MemoryUpload extends FileUpload {
     private offset = 0
     closed = false
@@ -27,6 +102,7 @@ class MemoryUpload extends FileUpload {
         private readonly payload: Uint8Array,
         private readonly readChunkSize = 128 * 1024,
         private readonly onBeforeRead?: (offset: number) => Promise<void> | void,
+        private readonly reportedSize?: number,
     ) {
         super()
     }
@@ -40,7 +116,7 @@ class MemoryUpload extends FileUpload {
     }
 
     getSize (): number {
-        return this.payload.length
+        return this.reportedSize ?? this.payload.length
     }
 
     async read (): Promise<Uint8Array> {
@@ -93,6 +169,66 @@ class MemoryDownload extends FileDownload {
     async completeDownload (): Promise<void> {
         this.completedDownloads++
         await super.completeDownload()
+    }
+
+    close (): void {
+        this.closed = true
+    }
+}
+
+interface RecordedCreatedFile {
+    relativePath: string
+    mode: number | undefined
+    size: number
+    atomic?: boolean
+    preserveExistingMode?: boolean
+    download: MemoryDownload
+}
+
+class MemoryDirectoryDownload extends DirectoryDownload {
+    readonly createdDirectories: string[] = []
+    readonly createdFiles: RecordedCreatedFile[] = []
+    readonly totalSizeHistory: number[] = []
+    closed = false
+
+    constructor (private readonly folderName: string) {
+        super()
+    }
+
+    getName (): string {
+        return this.folderName
+    }
+
+    getSize (): number {
+        return this.getTotalSize()
+    }
+
+    override setTotalSize (size: number): void {
+        super.setTotalSize(size)
+        this.totalSizeHistory.push(size)
+    }
+
+    async createDirectory (relativePath: string): Promise<void> {
+        this.createdDirectories.push(relativePath)
+    }
+
+    async createFile (
+        relativePath: string,
+        mode: number | undefined,
+        size: number,
+        atomic?: boolean,
+        preserveExistingMode?: boolean,
+    ): Promise<FileDownload> {
+        const download = new MemoryDownload(relativePath, size)
+        this.createdFiles.push({
+            relativePath,
+            mode,
+            size,
+            atomic,
+            preserveExistingMode,
+            download,
+        })
+        return download
     }
 
     close (): void {
@@ -542,5 +678,664 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
         assert.equal(finishCount, 0)
         assert.equal(upload.isCancelled(), true)
         assert.equal(upload.isComplete(), false)
+    })
+
+    it('keeps upload committed without abort close when transfer.cancel() fires during finish IPC and finish resolves', async () => {
+        let closeCount = 0
+        let finishCount = 0
+        const backend = new SerialFileBackend({
+            generation: 'gen-commit-ok',
+            cancelPollIntervalMs: 10,
+            invoke: async (channel, args: any) => {
+                if (channel === 'coport-serial-fs:push') {
+                    return { ok: true, result: { id: 'up-commit-ok' } }
+                }
+                if (channel === 'coport-serial-fs:write') {
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:finish') {
+                    finishCount++
+                    assert.equal(args.id, 'up-commit-ok')
+                    assert.equal(upload.isComplete(), false)
+                    assert.equal(upload.isCancelled(), false)
+                    upload.cancel()
+                    assert.equal(upload.isCancelled(), false, 'cancel during committing window must not mark transfer cancelled')
+                    await new Promise(resolve => setTimeout(resolve, 35))
+                    assert.equal(closeCount, 0, 'cancel poll monitor must be stopped before finish')
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:close') {
+                    closeCount++
+                    return { ok: true, result: null }
+                }
+                throw new Error(`Unexpected channel: ${channel}`)
+            },
+        })
+
+        const upload = new MemoryUpload('commit-ok.bin', Uint8Array.from([1, 2, 3, 4]))
+        await backend.upload('/tmp/commit-ok.bin', upload)
+
+        assert.equal(finishCount, 1)
+        assert.equal(closeCount, 0)
+        assert.equal(upload.isCancelled(), false)
+        assert.equal(upload.isComplete(), true)
+        assert.equal(upload.closed, true)
+
+        // Post-commit cancel() remains a no-op.
+        upload.cancel()
+        assert.equal(upload.isCancelled(), false)
+        assert.equal(upload.isComplete(), true)
+    })
+
+    it('replays Upload cancelled status and calls close when transfer.cancel() fires during finish IPC and finish rejects', async () => {
+        let closeCount = 0
+        let finishCount = 0
+        const backend = new SerialFileBackend({
+            generation: 'gen-commit-fail',
+            cancelPollIntervalMs: 10,
+            invoke: async (channel, args: any) => {
+                if (channel === 'coport-serial-fs:push') {
+                    return { ok: true, result: { id: 'up-commit-fail' } }
+                }
+                if (channel === 'coport-serial-fs:write') {
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:finish') {
+                    finishCount++
+                    assert.equal(args.id, 'up-commit-fail')
+                    upload.cancel()
+                    assert.equal(upload.isCancelled(), false)
+                    await new Promise(resolve => setTimeout(resolve, 35))
+                    assert.equal(closeCount, 0, 'must not send close while finish IPC is still in flight')
+                    return {
+                        ok: false,
+                        error: { code: 'transfer_failed', reason: 'verify_mismatch', retryable: false },
+                    }
+                }
+                if (channel === 'coport-serial-fs:close') {
+                    assert.deepEqual(args, { id: 'up-commit-fail' })
+                    closeCount++
+                    return { ok: true, result: null }
+                }
+                throw new Error(`Unexpected channel: ${channel}`)
+            },
+        })
+
+        const upload = new MemoryUpload('commit-fail.bin', Uint8Array.from([5, 6, 7, 8]))
+        await assert.rejects(() => backend.upload('/tmp/commit-fail.bin', upload), /verification mismatch/i)
+
+        assert.equal(finishCount, 1)
+        assert.equal(closeCount, 1)
+        assert.equal(upload.isCancelled(), true)
+        assert.equal(upload.isComplete(), false)
+        assert.equal(upload.getStatus(), 'Upload cancelled')
+    })
+
+    it('preserves finish error message when finish rejects without a cancel request during commit', async () => {
+        let closeCount = 0
+        const backend = new SerialFileBackend({
+            generation: 'gen-commit-err',
+            cancelPollIntervalMs: 10,
+            invoke: async (channel) => {
+                if (channel === 'coport-serial-fs:push') {
+                    return { ok: true, result: { id: 'up-commit-err' } }
+                }
+                if (channel === 'coport-serial-fs:write') {
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:finish') {
+                    return {
+                        ok: false,
+                        error: { code: 'remote_error', reason: 'no_space', retryable: false },
+                    }
+                }
+                if (channel === 'coport-serial-fs:close') {
+                    closeCount++
+                    return { ok: true, result: null }
+                }
+                throw new Error(`Unexpected channel: ${channel}`)
+            },
+        })
+
+        const upload = new MemoryUpload('no-space.bin', Uint8Array.from([9, 10]))
+        await assert.rejects(() => backend.upload('/tmp/no-space.bin', upload), /No space left on device/)
+
+        assert.equal(closeCount, 1)
+        assert.equal(upload.isCancelled(), true)
+        assert.equal(upload.isComplete(), false)
+        assert.equal(upload.getStatus(), 'No space left on device')
+    })
+})
+
+describe('SFTPPanelComponent real entry-point tests with SerialFileBackend', () => {
+    async function createPanelHarness (options: {
+        invoke: SerialFileInvoker
+        onMessageBox: (opts: MessageBoxOptions) => Promise<MessageBoxResult> | MessageBoxResult
+        queuedUploads?: FileUpload[]
+        baudrate?: number
+    }) {
+        const events: string[] = []
+        const ipcCalls: { channel: string, args?: any }[] = []
+        const showMessageBoxCalls: MessageBoxOptions[] = []
+        const startDownloadCalls: {
+            name: string
+            mode: number | undefined
+            size: number
+            atomic?: boolean
+            preserveExistingMode?: boolean
+        }[] = []
+        const directoryDownloads: MemoryDirectoryDownload[] = []
+        const notificationErrors: string[] = []
+        let startUploadCalls = 0
+        let uploadQueue = options.queuedUploads ?? []
+
+        const platform = {
+            showMessageBox: async (opts: MessageBoxOptions): Promise<MessageBoxResult> => {
+                events.push(`showMessageBox:${opts.message}`)
+                showMessageBoxCalls.push(opts)
+                return options.onMessageBox(opts)
+            },
+            startDownload: async (
+                name: string,
+                mode: number | undefined,
+                size: number,
+                _filePath?: string,
+                atomic?: boolean,
+                _canOpen?: () => boolean,
+                preserveExistingMode?: boolean,
+            ): Promise<FileDownload> => {
+                events.push(`startDownload:${name}`)
+                startDownloadCalls.push({ name, mode, size, atomic, preserveExistingMode })
+                return new MemoryDownload(name, size)
+            },
+            startDownloadDirectory: async (name: string): Promise<DirectoryDownload> => {
+                events.push(`startDownloadDirectory:${name}`)
+                const transfer = new MemoryDirectoryDownload(name)
+                directoryDownloads.push(transfer)
+                return transfer
+            },
+            startUpload: async (): Promise<FileUpload[]> => {
+                startUploadCalls++
+                const next = uploadQueue
+                uploadQueue = []
+                return next
+            },
+        }
+
+        const notifications = {
+            error: (msg: string) => {
+                notificationErrors.push(msg)
+            },
+            notice: () => undefined,
+        }
+
+        const backend = new SerialFileBackend({
+            generation: 'gen-panel',
+            baudrate: options.baudrate ?? 921600,
+            bitsPerByte: 10,
+            showMessageBox: opts => platform.showMessageBox(opts),
+            invoke: async (channel, args) => {
+                events.push(`ipc:${channel}`)
+                ipcCalls.push({ channel, args })
+                return options.invoke(channel, args)
+            },
+        })
+
+        const panel = new SFTPPanelComponent(
+            { hasOpenModals: () => false, open: () => { throw new Error('unexpected modal') } } as any,
+            notifications as any,
+            platform as any,
+            { nativeElement: { focus: () => undefined, contains: () => false, querySelector: () => null } } as any,
+            { detectChanges: () => undefined, markForCheck: () => undefined } as any,
+            [],
+        )
+        panel.session = { openSFTP: async () => backend }
+        await panel.ngOnInit()
+
+        const resetCounters = (): void => {
+            events.length = 0
+            ipcCalls.length = 0
+            showMessageBoxCalls.length = 0
+            startDownloadCalls.length = 0
+            directoryDownloads.length = 0
+            notificationErrors.length = 0
+            startUploadCalls = 0
+        }
+
+        return {
+            panel,
+            backend,
+            events,
+            ipcCalls,
+            showMessageBoxCalls,
+            startDownloadCalls,
+            directoryDownloads,
+            notificationErrors,
+            getStartUploadCalls: () => startUploadCalls,
+            setQueuedUploads: (uploads: FileUpload[]) => {
+                uploadQueue = uploads
+            },
+            resetCounters,
+        }
+    }
+
+    it('panel.download() runs confirmLargeTransfer before platform.startDownload and sends 0 pull IPC on cancel', async () => {
+        let nextResponse = 1
+        let readDelivered = false
+        const harness = await createPanelHarness({
+            onMessageBox: () => ({ response: nextResponse }),
+            invoke: async (channel) => {
+                if (channel === 'coport-serial-fs:list') {
+                    return { ok: true, result: [] }
+                }
+                if (channel === 'coport-serial-fs:pull') {
+                    readDelivered = false
+                    return { ok: true, result: { id: 'dl-panel-1', size: SERIAL_LARGE_TRANSFER_THRESHOLD + 1 } }
+                }
+                if (channel === 'coport-serial-fs:read') {
+                    if (!readDelivered) {
+                        readDelivered = true
+                        return { ok: true, result: Uint8Array.from([1, 2, 3]) }
+                    }
+                    return { ok: true, result: new Uint8Array(0) }
+                }
+                if (channel === 'coport-serial-fs:close') {
+                    return { ok: true, result: null }
+                }
+                return { ok: true, result: null }
+            },
+        })
+
+        try {
+            harness.resetCounters()
+            const overThreshold = SERIAL_LARGE_TRANSFER_THRESHOLD + 1
+
+            // Decline confirmation: 0 startDownload calls and 0 pull IPC.
+            nextResponse = 1
+            await harness.panel.download('/remote/rootfs.img', 0o100644, overThreshold)
+
+            assert.equal(harness.showMessageBoxCalls.length, 1)
+            assert.match(harness.showMessageBoxCalls[0].message, /rootfs\.img/)
+            assert.equal(harness.startDownloadCalls.length, 0)
+            assert.equal(harness.ipcCalls.filter(call => call.channel === 'coport-serial-fs:pull').length, 0)
+            assert.equal(harness.ipcCalls.length, 0)
+            assert.equal(harness.notificationErrors.length, 0)
+
+            // Confirm continuation: showMessageBox strictly precedes startDownload and pull IPC.
+            harness.resetCounters()
+            nextResponse = 0
+            await harness.panel.download('/remote/rootfs.img', 0o100644, overThreshold)
+
+            assert.equal(harness.showMessageBoxCalls.length, 1)
+            assert.equal(harness.startDownloadCalls.length, 1)
+            assert.equal(harness.ipcCalls.filter(call => call.channel === 'coport-serial-fs:pull').length, 1)
+            const msgIdx = harness.events.findIndex(ev => ev.startsWith('showMessageBox:'))
+            const startIdx = harness.events.findIndex(ev => ev === 'startDownload:rootfs.img')
+            const pullIdx = harness.events.findIndex(ev => ev === 'ipc:coport-serial-fs:pull')
+            assert.ok(msgIdx >= 0 && startIdx > msgIdx && pullIdx > startIdx)
+            assert.equal(harness.notificationErrors.length, 0)
+        } finally {
+            harness.panel.ngOnDestroy()
+        }
+    })
+
+    it('panel.upload() and panel.uploadOne() cancel > 5 MiB uploads with 0 push IPC on decline', async () => {
+        const harness = await createPanelHarness({
+            onMessageBox: () => ({ response: 1 }),
+            invoke: async (channel) => {
+                if (channel === 'coport-serial-fs:list') {
+                    return { ok: true, result: [] }
+                }
+                return { ok: true, result: null }
+            },
+        })
+
+        try {
+            harness.resetCounters()
+            const overThreshold = SERIAL_LARGE_TRANSFER_THRESHOLD + 1024
+
+            const viaUpload = new MemoryUpload('via-upload.bin', Uint8Array.from([1, 2]), 64 * 1024, undefined, overThreshold)
+            harness.setQueuedUploads([viaUpload])
+            await harness.panel.upload()
+
+            assert.equal(harness.getStartUploadCalls(), 1)
+            assert.equal(harness.showMessageBoxCalls.length, 1)
+            assert.equal(viaUpload.isCancelled(), true)
+            assert.equal(viaUpload.isComplete(), false)
+            assert.equal(harness.ipcCalls.filter(call => call.channel === 'coport-serial-fs:push').length, 0)
+            assert.equal(harness.ipcCalls.length, 0)
+
+            const viaUploadOne = new MemoryUpload('via-upload-one.bin', Uint8Array.from([3, 4]), 64 * 1024, undefined, overThreshold)
+            await harness.panel.uploadOne(viaUploadOne)
+
+            assert.equal(harness.showMessageBoxCalls.length, 2)
+            assert.equal(viaUploadOne.isCancelled(), true)
+            assert.equal(viaUploadOne.isComplete(), false)
+            assert.equal(harness.ipcCalls.filter(call => call.channel === 'coport-serial-fs:push').length, 0)
+            assert.equal(harness.ipcCalls.length, 0)
+            assert.equal(harness.notificationErrors.length, 0)
+        } finally {
+            harness.panel.ngOnDestroy()
+        }
+    })
+
+    it('panel.uploadOneFolder() prompts per > 5 MiB file, cancels first with 0 push IPC, and uploads second large + small file', async () => {
+        let promptIndex = 0
+        let nextUploadId = 0
+        const harness = await createPanelHarness({
+            onMessageBox: () => {
+                // First large file declined (1), second large file confirmed (0).
+                const response = promptIndex === 0 ? 1 : 0
+                promptIndex++
+                return { response }
+            },
+            invoke: async (channel) => {
+                if (channel === 'coport-serial-fs:list') {
+                    return { ok: true, result: [] }
+                }
+                if (channel === 'coport-serial-fs:push') {
+                    return { ok: true, result: { id: `folder-up-${++nextUploadId}` } }
+                }
+                return { ok: true, result: null }
+            },
+        })
+
+        try {
+            harness.resetCounters()
+            const sixMiB = 6 * 1024 * 1024
+            const sevenMiB = 7 * 1024 * 1024
+
+            const bigDeclined = new MemoryUpload('big-1.img', Uint8Array.from([1, 2, 3]), 64 * 1024, undefined, sixMiB)
+            const smallFile = new MemoryUpload('notes.txt', Uint8Array.from([65, 66, 67]))
+            const bigConfirmed = new MemoryUpload('big-2.img', Uint8Array.from([4, 5, 6]), 64 * 1024, undefined, sevenMiB)
+
+            const nestedDir = new DirectoryUpload('nested')
+            nestedDir.pushChildren(bigConfirmed)
+
+            const rootDir = new DirectoryUpload('release')
+            rootDir.pushChildren(bigDeclined)
+            rootDir.pushChildren(smallFile)
+            rootDir.pushChildren(nestedDir)
+
+            await harness.panel.uploadOneFolder(rootDir, '/remote')
+
+            assert.equal(harness.showMessageBoxCalls.length, 2)
+            assert.match(harness.showMessageBoxCalls[0].message, /big-1\.img/)
+            assert.match(harness.showMessageBoxCalls[1].message, /big-2\.img/)
+
+            assert.equal(bigDeclined.isCancelled(), true)
+            assert.equal(bigDeclined.isComplete(), false)
+            assert.equal(smallFile.isCancelled(), false)
+            assert.equal(smallFile.isComplete(), true)
+            assert.equal(bigConfirmed.isCancelled(), false)
+            assert.equal(bigConfirmed.isComplete(), true)
+
+            const pushPaths = harness.ipcCalls
+                .filter(call => call.channel === 'coport-serial-fs:push')
+                .map(call => call.args.path)
+            assert.deepEqual(pushPaths, [
+                '/remote/notes.txt',
+                '/remote/nested/big-2.img',
+            ])
+            assert.equal(pushPaths.some(p => p.includes('big-1.img')), false)
+            assert.equal(harness.notificationErrors.length, 0)
+        } finally {
+            harness.panel.ngOnDestroy()
+        }
+    })
+
+    it('panel.downloadFolder() resolves symlink sizes via stat, enforces > 5 MiB confirmation on target size, and guards broken/cyclic symlinks', async () => {
+        const sixMiB = 6 * 1024 * 1024
+        const sevenMiB = 7 * 1024 * 1024
+        const eightMiB = 8 * 1024 * 1024
+        const nineMiB = 9 * 1024 * 1024
+        const smallSize = 16
+        let nextPullId = 0
+        const deliveredPulls = new Set<string>()
+
+        const folderEntries = [
+            {
+                name: 'big-decline.bin',
+                fullPath: '/remote/export/big-decline.bin',
+                isDirectory: false,
+                isSymlink: false,
+                mode: 0o100644,
+                size: sixMiB,
+                modified: 1700000000,
+            },
+            {
+                name: 'big-confirm.bin',
+                fullPath: '/remote/export/big-confirm.bin',
+                isDirectory: false,
+                isSymlink: false,
+                mode: 0o100755,
+                size: sevenMiB,
+                modified: 1700000000,
+            },
+            {
+                name: 'link-big-cancel.bin',
+                fullPath: '/remote/export/link-big-cancel.bin',
+                isDirectory: false,
+                isSymlink: true,
+                mode: 0o120777,
+                size: 14,
+                modified: 1700000000,
+            },
+            {
+                name: 'link-big-ok.bin',
+                fullPath: '/remote/export/link-big-ok.bin',
+                isDirectory: false,
+                isSymlink: true,
+                mode: 0o120777,
+                size: 14,
+                modified: 1700000000,
+            },
+            {
+                name: 'small.txt',
+                fullPath: '/remote/export/small.txt',
+                isDirectory: false,
+                isSymlink: false,
+                mode: 0o100644,
+                size: smallSize,
+                modified: 1700000000,
+            },
+            {
+                name: 'broken-link',
+                fullPath: '/remote/export/broken-link',
+                isDirectory: false,
+                isSymlink: true,
+                mode: 0o120777,
+                size: 12,
+                modified: 1700000000,
+            },
+            {
+                name: 'loop-parent',
+                fullPath: '/remote/export/loop-parent',
+                isDirectory: false,
+                isSymlink: true,
+                mode: 0o120777,
+                size: 14,
+                modified: 1700000000,
+            },
+        ]
+
+        const harness = await createPanelHarness({
+            onMessageBox: opts => {
+                if (opts.message.includes('big-decline.bin') || opts.message.includes('link-big-cancel.bin')) {
+                    return { response: 1 }
+                }
+                return { response: 0 }
+            },
+            invoke: async (channel, args: any) => {
+                if (channel === 'coport-serial-fs:list') {
+                    if (args.path === '/remote/export') {
+                        return { ok: true, result: folderEntries }
+                    }
+                    return { ok: true, result: [] }
+                }
+                if (channel === 'coport-serial-fs:stat') {
+                    if (args.path === '/remote/export/link-big-cancel.bin') {
+                        return {
+                            ok: true,
+                            result: {
+                                name: 'link-big-cancel.bin',
+                                fullPath: '/remote/export/link-big-cancel.bin',
+                                isDirectory: false,
+                                isSymlink: false,
+                                mode: 0o100640,
+                                size: eightMiB,
+                                modified: 1700000000,
+                            },
+                        }
+                    }
+                    if (args.path === '/remote/export/link-big-ok.bin') {
+                        return {
+                            ok: true,
+                            result: {
+                                name: 'link-big-ok.bin',
+                                fullPath: '/remote/export/link-big-ok.bin',
+                                isDirectory: false,
+                                isSymlink: false,
+                                mode: 0o100600,
+                                size: nineMiB,
+                                modified: 1700000000,
+                            },
+                        }
+                    }
+                    if (args.path === '/remote/export/broken-link') {
+                        return {
+                            ok: false,
+                            error: { code: 'remote_error', reason: 'not_found', retryable: false },
+                        }
+                    }
+                    if (args.path === '/remote/export/loop-parent') {
+                        return {
+                            ok: true,
+                            result: {
+                                name: 'loop-parent',
+                                fullPath: '/remote/export/loop-parent',
+                                isDirectory: true,
+                                isSymlink: false,
+                                mode: 0o040755,
+                                size: 4096,
+                                modified: 1700000000,
+                            },
+                        }
+                    }
+                    throw new Error(`Unexpected stat path: ${args.path}`)
+                }
+                if (channel === 'coport-serial-fs:realpath') {
+                    if (args.path === '/remote/export/loop-parent' || args.path === '/remote/export') {
+                        return { ok: true, result: '/remote/export' }
+                    }
+                    return { ok: true, result: args.path }
+                }
+                if (channel === 'coport-serial-fs:pull') {
+                    const id = `dl-folder-${++nextPullId}`
+                    return { ok: true, result: { id, size: args.size } }
+                }
+                if (channel === 'coport-serial-fs:read') {
+                    if (!deliveredPulls.has(args.id)) {
+                        deliveredPulls.add(args.id)
+                        return { ok: true, result: Uint8Array.from([7, 8, 9]) }
+                    }
+                    return { ok: true, result: new Uint8Array(0) }
+                }
+                if (channel === 'coport-serial-fs:close') {
+                    return { ok: true, result: null }
+                }
+                throw new Error(`Unexpected channel: ${channel}`)
+            },
+        })
+
+        try {
+            harness.resetCounters()
+            const confirmCalls: { direction: string, name: string, size: number }[] = []
+            const origConfirm = harness.backend.confirmLargeTransfer.bind(harness.backend)
+            harness.backend.confirmLargeTransfer = async (direction, name, size) => {
+                confirmCalls.push({ direction, name, size })
+                return origConfirm(direction, name, size)
+            }
+
+            const folder: SFTPFile = {
+                name: 'export',
+                fullPath: '/remote/export',
+                isDirectory: true,
+                isSymlink: false,
+                mode: 0o040755,
+                size: 4096,
+                modified: new Date(1700000000 * 1000),
+            }
+            await harness.panel.downloadFolder(folder)
+
+            assert.equal(harness.directoryDownloads.length, 1)
+            const dirTransfer = harness.directoryDownloads[0]
+
+            // Symlinks resolved via stat; regular files never trigger stat.
+            const statPaths = harness.ipcCalls
+                .filter(call => call.channel === 'coport-serial-fs:stat')
+                .map(call => call.args.path)
+            assert.ok(statPaths.includes('/remote/export/link-big-cancel.bin'))
+            assert.ok(statPaths.includes('/remote/export/link-big-ok.bin'))
+            assert.ok(statPaths.includes('/remote/export/broken-link'))
+            assert.ok(statPaths.includes('/remote/export/loop-parent'))
+            assert.equal(statPaths.includes('/remote/export/big-decline.bin'), false)
+            assert.equal(statPaths.includes('/remote/export/big-confirm.bin'), false)
+            assert.equal(statPaths.includes('/remote/export/small.txt'), false)
+
+            // confirmLargeTransfer receives resolved target sizes (8 MiB & 9 MiB, NOT 14 B).
+            assert.deepEqual(confirmCalls, [
+                { direction: 'download', name: 'big-decline.bin', size: sixMiB },
+                { direction: 'download', name: 'big-confirm.bin', size: sevenMiB },
+                { direction: 'download', name: 'link-big-cancel.bin', size: eightMiB },
+                { direction: 'download', name: 'link-big-ok.bin', size: nineMiB },
+                { direction: 'download', name: 'small.txt', size: smallSize },
+            ])
+            assert.equal(harness.showMessageBoxCalls.length, 4)
+            assert.match(harness.showMessageBoxCalls[2].message, /link-big-cancel\.bin.*8\.00 MiB/)
+            assert.match(harness.showMessageBoxCalls[3].message, /link-big-ok\.bin.*9\.00 MiB/)
+
+            // setTotalSize includes resolved symlink target sizes (NOT 14 B), then subtracts declined target sizes.
+            const fullResolvedTotal = sixMiB + sevenMiB + eightMiB + nineMiB + smallSize
+            assert.ok(dirTransfer.totalSizeHistory.includes(fullResolvedTotal))
+            assert.equal(dirTransfer.getTotalSize(), sevenMiB + nineMiB + smallSize)
+
+            // Declined files & broken link have 0 createFile and 0 pull calls; confirmed files use resolved size & mode.
+            assert.deepEqual(
+                dirTransfer.createdFiles.map(f => ({
+                    relativePath: f.relativePath,
+                    mode: f.mode,
+                    size: f.size,
+                })),
+                [
+                    { relativePath: 'big-confirm.bin', mode: 0o100755, size: sevenMiB },
+                    { relativePath: 'link-big-ok.bin', mode: 0o100600, size: nineMiB },
+                    { relativePath: 'small.txt', mode: 0o100644, size: smallSize },
+                ],
+            )
+
+            const pullPaths = harness.ipcCalls
+                .filter(call => call.channel === 'coport-serial-fs:pull')
+                .map(call => call.args.path)
+            assert.deepEqual(pullPaths, [
+                '/remote/export/big-confirm.bin',
+                '/remote/export/link-big-ok.bin',
+                '/remote/export/small.txt',
+            ])
+            assert.equal(pullPaths.includes('/remote/export/link-big-cancel.bin'), false)
+            assert.equal(pullPaths.includes('/remote/export/big-decline.bin'), false)
+
+            // Cyclic directory symlink is never created locally and never causes infinite recursion.
+            assert.deepEqual(dirTransfer.createdDirectories, [])
+
+            // Broken symlink produces exactly 1 error notification (during download, skipped silently in size calculation).
+            assert.equal(harness.notificationErrors.length, 1)
+            assert.match(harness.notificationErrors[0], /No such file or directory/)
+
+            assert.equal(dirTransfer.isComplete(), true)
+            assert.equal(dirTransfer.closed, true)
+        } finally {
+            harness.panel.ngOnDestroy()
+        }
     })
 })

@@ -79,10 +79,18 @@ interface VisibleFileRow {
     mode: string
 }
 
+interface FolderTraversalState {
+    visitedDirs: Set<string>
+    canonicalizedDirs: Set<string>
+    totalSize: number
+}
+
 const VIRTUAL_ROW_HEIGHT = 36
 const VIRTUAL_THRESHOLD = 80
 const VIRTUAL_OVERSCAN = 10
 const VIRTUAL_MIN_WINDOW = 36
+const MAX_FOLDER_RECURSION_DEPTH = 64
+const MAX_SYMLINK_FOLLOW_DEPTH = 16
 
 @Component({
     selector: 'sftp-panel',
@@ -719,6 +727,7 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         request?: number,
         backend: FileBackend | null = this.backend,
         epoch = this._sessionEpoch,
+        notifyError = true,
     ): Promise<SFTPFile | undefined> {
         if (!item.isSymlink) {
             return item
@@ -733,7 +742,7 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             }
             return resolved
         } catch (error) {
-            if (this.isSessionActive(epoch, backend) && (request === undefined || request === this.navigation)) {
+            if (notifyError && this.isSessionActive(epoch, backend) && (request === undefined || request === this.navigation)) {
                 this.notifications.error(extractErrorMessage(error))
             }
             return undefined
@@ -1133,32 +1142,202 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         }
     }
 
+    private async resolveSymlinkDirectoryPath (
+        itemPath: string,
+        backend: FileBackend,
+        epoch: number,
+        physicalParentDir?: string,
+    ): Promise<string | undefined> {
+        if (!this.isSessionActive(epoch, backend)) {
+            return undefined
+        }
+        if (backend.resolvePath && backend.normalizePath) {
+            try {
+                const resolved = await backend.resolvePath(itemPath)
+                if (!this.isSessionActive(epoch, backend)) {
+                    return undefined
+                }
+                if (resolved) {
+                    return normalizeFilePanelPath(resolved, false)
+                }
+            } catch {
+                // Fall back to readlink resolution below.
+            }
+        }
+        let current = normalizeFilePanelPath(itemPath, false)
+        const seen = new Set<string>([current])
+        for (let depth = 0; depth < MAX_SYMLINK_FOLLOW_DEPTH; depth++) {
+            if (!this.isSessionActive(epoch, backend)) {
+                return undefined
+            }
+            try {
+                const linkTarget = await backend.readlink(current)
+                if (!this.isSessionActive(epoch, backend)) {
+                    return undefined
+                }
+                if (!linkTarget) {
+                    return current
+                }
+                const baseDir = depth === 0 && physicalParentDir ? physicalParentDir : path.dirname(current)
+                const next = normalizeFilePanelPath(path.resolve(baseDir, linkTarget), false)
+                if (seen.has(next)) {
+                    return next
+                }
+                seen.add(next)
+                current = next
+            } catch {
+                return current
+            }
+        }
+        return current
+    }
+
+    private async initFolderTraversalState (
+        folder: SFTPFile,
+        backend: FileBackend,
+        epoch: number,
+    ): Promise<{ state: FolderTraversalState, physicalDir: string }> {
+        const normalizedRoot = normalizeFilePanelPath(folder.fullPath, false)
+        const visitedDirs = new Set<string>([normalizedRoot])
+        const canonicalizedDirs = new Set<string>()
+        let physicalDir = normalizedRoot
+        if (folder.isSymlink) {
+            const resolved = await this.resolveSymlinkDirectoryPath(folder.fullPath, backend, epoch)
+            if (resolved) {
+                visitedDirs.add(resolved)
+                canonicalizedDirs.add(resolved)
+                physicalDir = resolved
+            }
+        }
+        return {
+            state: {
+                visitedDirs,
+                canonicalizedDirs,
+                totalSize: 0,
+            },
+            physicalDir,
+        }
+    }
+
+    private async tryEnterFolderDirectory (
+        item: SFTPFile,
+        backend: FileBackend,
+        epoch: number,
+        state: FolderTraversalState,
+        physicalParentDir: string,
+        depth: number,
+    ): Promise<string | null> {
+        if (depth >= MAX_FOLDER_RECURSION_DEPTH || !this.isSessionActive(epoch, backend)) {
+            return null
+        }
+        const normalizedPath = normalizeFilePanelPath(item.fullPath, false)
+        if (state.visitedDirs.has(normalizedPath)) {
+            return null
+        }
+        if (item.isSymlink) {
+            if (backend.resolvePath && backend.normalizePath) {
+                for (const visited of [...state.visitedDirs]) {
+                    if (state.canonicalizedDirs.has(visited)) {
+                        continue
+                    }
+                    state.canonicalizedDirs.add(visited)
+                    try {
+                        const resolvedVisited = await backend.resolvePath(visited)
+                        if (!this.isSessionActive(epoch, backend)) {
+                            return null
+                        }
+                        if (resolvedVisited) {
+                            const normalizedVisited = normalizeFilePanelPath(resolvedVisited, false)
+                            state.visitedDirs.add(normalizedVisited)
+                            state.canonicalizedDirs.add(normalizedVisited)
+                        }
+                    } catch {
+                        // Keep existing normalized path if realpath is unavailable.
+                    }
+                }
+            }
+            const resolvedTarget = await this.resolveSymlinkDirectoryPath(item.fullPath, backend, epoch, physicalParentDir)
+            if (!this.isSessionActive(epoch, backend)) {
+                return null
+            }
+            if (resolvedTarget && state.visitedDirs.has(resolvedTarget)) {
+                return null
+            }
+            state.visitedDirs.add(normalizedPath)
+            if (resolvedTarget) {
+                state.visitedDirs.add(resolvedTarget)
+                state.canonicalizedDirs.add(resolvedTarget)
+                return resolvedTarget
+            }
+            return normalizedPath
+        }
+        const physicalPath = normalizeFilePanelPath(path.join(physicalParentDir, item.name), false)
+        if (state.visitedDirs.has(physicalPath)) {
+            return null
+        }
+        state.visitedDirs.add(normalizedPath)
+        state.visitedDirs.add(physicalPath)
+        return physicalPath
+    }
+
     private async calculateFolderSizeAndUpdate (
         folder: SFTPFile,
         transfer: DirectoryDownload,
         backend: FileBackend,
         epoch: number,
+        state?: FolderTraversalState,
+        physicalDir?: string,
+        depth = 0,
     ): Promise<number> {
         if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
-            return 0
+            return state?.totalSize ?? 0
         }
-        let totalSize = 0
+        let traversal = state
+        let currentPhysicalDir = physicalDir
+        if (!traversal || !currentPhysicalDir) {
+            const initialized = await this.initFolderTraversalState(folder, backend, epoch)
+            traversal = initialized.state
+            currentPhysicalDir = initialized.physicalDir
+        }
+        if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
+            return traversal.totalSize
+        }
         const items = await backend.readdir(folder.fullPath)
         if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
-            return 0
+            return traversal.totalSize
         }
         for (const item of items) {
             if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
-                return totalSize
+                return traversal.totalSize
             }
-            if (item.isDirectory) {
-                totalSize += await this.calculateFolderSizeAndUpdate(item, transfer, backend, epoch)
+            const target = item.isSymlink
+                ? await this.resolveLink(item, undefined, backend, epoch, false)
+                : item
+            if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
+                return traversal.totalSize
+            }
+            if (!target) {
+                continue
+            }
+            if (target.isDirectory) {
+                const nextPhysicalDir = await this.tryEnterFolderDirectory(
+                    item,
+                    backend,
+                    epoch,
+                    traversal,
+                    currentPhysicalDir,
+                    depth,
+                )
+                if (!nextPhysicalDir) {
+                    continue
+                }
+                await this.calculateFolderSizeAndUpdate(item, transfer, backend, epoch, traversal, nextPhysicalDir, depth + 1)
             } else {
-                totalSize += item.size
+                traversal.totalSize += target.size
+                transfer.setTotalSize(traversal.totalSize)
             }
-            transfer.setTotalSize(totalSize)
         }
-        return totalSize
+        return traversal.totalSize
     }
 
     private async downloadFolderRecursive (
@@ -1167,7 +1346,20 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         relativePath: string,
         backend: FileBackend,
         epoch: number,
+        state?: FolderTraversalState,
+        physicalDir?: string,
+        depth = 0,
     ): Promise<void> {
+        if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
+            throw new Error('Download cancelled')
+        }
+        let traversal = state
+        let currentPhysicalDir = physicalDir
+        if (!traversal || !currentPhysicalDir) {
+            const initialized = await this.initFolderTraversalState(folder, backend, epoch)
+            traversal = initialized.state
+            currentPhysicalDir = initialized.physicalDir
+        }
         if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
             throw new Error('Download cancelled')
         }
@@ -1182,29 +1374,56 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             }
 
             const itemRelativePath = relativePath ? `${relativePath}/${item.name}` : item.name
-
             transfer.setStatus(itemRelativePath)
-            if (item.isDirectory) {
+
+            const target = item.isSymlink
+                ? await this.resolveLink(item, undefined, backend, epoch, true)
+                : item
+            if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
+                throw new Error('Download cancelled')
+            }
+            if (!target) {
+                continue
+            }
+
+            if (target.isDirectory) {
+                const nextPhysicalDir = await this.tryEnterFolderDirectory(
+                    item,
+                    backend,
+                    epoch,
+                    traversal,
+                    currentPhysicalDir,
+                    depth,
+                )
+                if (!nextPhysicalDir) {
+                    if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
+                        throw new Error('Download cancelled')
+                    }
+                    continue
+                }
+                if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
+                    throw new Error('Download cancelled')
+                }
                 await transfer.createDirectory(itemRelativePath)
                 if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
                     throw new Error('Download cancelled')
                 }
-                await this.downloadFolderRecursive(item, transfer, itemRelativePath, backend, epoch)
+                await this.downloadFolderRecursive(item, transfer, itemRelativePath, backend, epoch, traversal, nextPhysicalDir, depth + 1)
             } else {
                 if (backend.confirmLargeTransfer) {
-                    const confirmed = await backend.confirmLargeTransfer('download', itemRelativePath, item.size)
+                    const confirmed = await backend.confirmLargeTransfer('download', itemRelativePath, target.size)
                     if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
                         throw new Error('Download cancelled')
                     }
                     if (!confirmed) {
-                        transfer.setTotalSize(Math.max(0, transfer.getTotalSize() - item.size))
+                        transfer.setTotalSize(Math.max(0, transfer.getTotalSize() - target.size))
                         continue
                     }
                 }
                 const fileDownload = await transfer.createFile(
                     itemRelativePath,
-                    this.getDownloadMode(item),
-                    item.size,
+                    this.getDownloadMode(target),
+                    target.size,
                     backend.atomicDownloads,
                     backend.preserveExistingMode,
                 )

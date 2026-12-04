@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
-import { register } from 'node:module'
+import { register, registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -49,7 +49,77 @@ import {
 
 // Share the TypeScript loader used by plugin tests so the real FileUpload class can run here.
 register(new URL('../../scripts/test-hooks.mjs', import.meta.url))
-const { FileUpload } = await import('../../tabby-core/src/api/platform.ts')
+const platformModuleUrl = new URL('../../tabby-core/src/api/platform.ts', import.meta.url).href
+const contextMenuModuleUrl = new URL('../src/api/contextMenu.ts', import.meta.url).href
+registerHooks({
+    resolve (specifier, context, nextResolve) {
+        if (specifier === 'tabby-core') {
+            return { url: 'sftp-panel-ssh-test-stub:tabby-core', shortCircuit: true }
+        }
+        if (specifier === '@angular/core') {
+            return { url: 'sftp-panel-ssh-test-stub:angular-core', shortCircuit: true }
+        }
+        if (specifier === '@ng-bootstrap/ng-bootstrap') {
+            return { url: 'sftp-panel-ssh-test-stub:ng-bootstrap', shortCircuit: true }
+        }
+        if (specifier === '../api' && context.parentURL?.endsWith('/tabby-ssh/src/components/sftpPanel.component.ts')) {
+            return { url: contextMenuModuleUrl, shortCircuit: true }
+        }
+        return nextResolve(specifier, context)
+    },
+    load (url, context, nextLoad) {
+        if (url === 'sftp-panel-ssh-test-stub:tabby-core') {
+            return {
+                format: 'module',
+                shortCircuit: true,
+                source: `
+                    export { FileTransfer, FileDownload, DirectoryDownload, FileUpload, DirectoryUpload, PlatformService } from ${JSON.stringify(platformModuleUrl)}
+                    export class BaseComponent {}
+                    export class SubscriptionContainer {
+                        constructor () { this.subscriptions = [] }
+                        addSubscription (s) { this.subscriptions.push(s) }
+                        subscribe (observable, handler) { this.subscriptions.push(observable.subscribe(handler)) }
+                        cancelAll () { for (const s of this.subscriptions) s.unsubscribe(); this.subscriptions = [] }
+                    }
+                `,
+            }
+        }
+        if (url === 'sftp-panel-ssh-test-stub:angular-core') {
+            return {
+                format: 'module',
+                shortCircuit: true,
+                source: `
+                    const noopDecorator = () => () => undefined
+                    export const Component = noopDecorator
+                    export const HostBinding = noopDecorator
+                    export const HostListener = noopDecorator
+                    export const Inject = noopDecorator
+                    export const Input = noopDecorator
+                    export const Optional = noopDecorator
+                    export const Output = noopDecorator
+                    export const ViewChild = noopDecorator
+                    export class EventEmitter {
+                        emit () {}
+                        next () {}
+                    }
+                `,
+            }
+        }
+        if (url === 'sftp-panel-ssh-test-stub:ng-bootstrap') {
+            return {
+                format: 'module',
+                shortCircuit: true,
+                source: `
+                    export class NgbModal {}
+                    export class NgbActiveModal {}
+                `,
+            }
+        }
+        return nextLoad(url, context)
+    },
+})
+const { DirectoryDownload, FileDownload, FileUpload } = await import('../../tabby-core/src/api/platform.ts')
+const { SFTPPanelComponent } = await import('../src/components/sftpPanel.component.ts')
 const { createFilePanelStateCoordinator } = await import('../../app/lib/coport/filePanelStateCoordinator.ts')
 const { resolveAtomicDownloadMode } = await import('../../app/lib/coport/downloadMode.ts')
 
@@ -1789,5 +1859,166 @@ describe('filePanelFilter', () => {
         console.log(`filePanelFilter 1000-entry benchmark: p95=${p95Ms.toFixed(2)}ms, max=${maxMs.toFixed(2)}ms`)
         assert.ok(p95Ms <= 16, `Expected P95 <= 16ms, got ${p95Ms.toFixed(2)}ms`)
         assert.ok(maxMs <= 16, `Expected max <= 16ms, got ${maxMs.toFixed(2)}ms`)
+    })
+})
+
+describe('SFTPPanelComponent folder download symlinks and SSH/ADB compatibility', () => {
+    it('resolves symlink targets, traverses non-cyclic directory symlinks, skips cycles/broken links, and keeps parallel SSH/ADB downloads working', async () => {
+        class StubFileDownload extends FileDownload {
+            name: string
+            expectedSize: number
+            closed = false
+            constructor (name: string, size: number) {
+                super()
+                this.name = name
+                this.expectedSize = size
+            }
+            getName (): string { return this.name }
+            getSize (): number { return this.expectedSize }
+            async write (buf: Uint8Array): Promise<void> { this.increaseProgress(buf.length) }
+            close (): void { this.closed = true }
+        }
+        class StubDirDownload extends DirectoryDownload {
+            name: string
+            closed = false
+            createdDirs: string[] = []
+            createdFiles: { relativePath: string, mode: number | undefined, size: number }[] = []
+            constructor (name: string) {
+                super()
+                this.name = name
+            }
+            getName (): string { return this.name }
+            getSize (): number { return this.getTotalSize() }
+            async createDirectory (relativePath: string): Promise<void> { this.createdDirs.push(relativePath) }
+            async createFile (relativePath: string, mode: number | undefined, size: number): Promise<FileDownload> {
+                this.createdFiles.push({ relativePath, mode, size })
+                return new StubFileDownload(relativePath, size)
+            }
+            close (): void { this.closed = true }
+        }
+
+        const now = new Date(1700000000 * 1000)
+        const statCalls: string[] = []
+        const downloadedPaths: string[] = []
+        const notificationErrors: string[] = []
+        let activeDirTransfer: StubDirDownload | null = null
+
+        const entriesByDir: Record<string, any[]> = {
+            '/': [],
+            '/srv/app': [
+                { name: 'regular.txt', fullPath: '/srv/app/regular.txt', isDirectory: false, isSymlink: false, mode: 0o100644, size: 10, modified: now },
+                { name: 'link-file.bin', fullPath: '/srv/app/link-file.bin', isDirectory: false, isSymlink: true, mode: 0o120777, size: 14, modified: now },
+                { name: 'ext-dir', fullPath: '/srv/app/ext-dir', isDirectory: false, isSymlink: true, mode: 0o120777, size: 8, modified: now },
+                { name: 'self-loop', fullPath: '/srv/app/self-loop', isDirectory: false, isSymlink: true, mode: 0o120777, size: 1, modified: now },
+                { name: 'broken', fullPath: '/srv/app/broken', isDirectory: false, isSymlink: true, mode: 0o120777, size: 9, modified: now },
+                { name: 'sub', fullPath: '/srv/app/sub', isDirectory: true, isSymlink: false, mode: 0o040755, size: 4096, modified: now },
+            ],
+            '/srv/app/ext-dir': [
+                { name: 'nested.txt', fullPath: '/srv/app/ext-dir/nested.txt', isDirectory: false, isSymlink: false, mode: 0o100644, size: 20, modified: now },
+                { name: 'back-loop', fullPath: '/srv/app/ext-dir/back-loop', isDirectory: false, isSymlink: true, mode: 0o120777, size: 8, modified: now },
+                { name: 'rel-self', fullPath: '/srv/app/ext-dir/rel-self', isDirectory: false, isSymlink: true, mode: 0o120777, size: 1, modified: now },
+            ],
+            '/srv/app/sub': [
+                { name: 'leaf.txt', fullPath: '/srv/app/sub/leaf.txt', isDirectory: false, isSymlink: false, mode: 0o100644, size: 30, modified: now },
+                { name: 'parent-loop', fullPath: '/srv/app/sub/parent-loop', isDirectory: false, isSymlink: true, mode: 0o120777, size: 2, modified: now },
+            ],
+        }
+
+        const linkTargets: Record<string, string> = {
+            '/srv/app/ext-dir': '/opt/ext',
+            '/srv/app/self-loop': '.',
+            '/srv/app/ext-dir/back-loop': '/srv/app',
+            '/srv/app/ext-dir/rel-self': '.',
+            '/srv/app/sub/parent-loop': '..',
+        }
+
+        const sshLikeBackend = {
+            atomicDownloads: true,
+            preserveExistingMode: true,
+            readdir: async (dirPath: string) => entriesByDir[dirPath] ?? [],
+            stat: async (targetPath: string) => {
+                statCalls.push(targetPath)
+                if (targetPath === '/srv/app/link-file.bin') {
+                    return { name: 'link-file.bin', fullPath: targetPath, isDirectory: false, isSymlink: false, mode: 0o100640, size: 4096, modified: now }
+                }
+                if (targetPath === '/srv/app/broken') {
+                    throw new Error('No such file')
+                }
+                if (targetPath in linkTargets) {
+                    return { name: targetPath.split('/').pop(), fullPath: targetPath, isDirectory: true, isSymlink: false, mode: 0o040755, size: 4096, modified: now }
+                }
+                throw new Error(`Unexpected stat: ${targetPath}`)
+            },
+            readlink: async (targetPath: string) => {
+                if (targetPath in linkTargets) {
+                    return linkTargets[targetPath]
+                }
+                throw Object.assign(new Error('not a symlink'), { code: 'EINVAL' })
+            },
+            mkdir: async () => undefined,
+            rmdir: async () => undefined,
+            unlink: async () => undefined,
+            upload: async () => undefined,
+            download: async (itemPath: string, transfer: FileDownload) => {
+                downloadedPaths.push(itemPath)
+                await transfer.write(Uint8Array.from([1]))
+                await transfer.completeDownload()
+            },
+        }
+
+        const panel = new SFTPPanelComponent(
+            { hasOpenModals: () => false } as any,
+            { error: (msg: string) => notificationErrors.push(msg), notice: () => undefined } as any,
+            {
+                startDownloadDirectory: async (name: string) => {
+                    activeDirTransfer = new StubDirDownload(name)
+                    return activeDirTransfer
+                },
+            } as any,
+            { nativeElement: { focus: () => undefined, contains: () => false, querySelector: () => null } } as any,
+            { detectChanges: () => undefined, markForCheck: () => undefined } as any,
+            [],
+        )
+        panel.session = { openSFTP: async () => sshLikeBackend }
+        await panel.ngOnInit()
+
+        try {
+            await panel.downloadFolder({
+                name: 'app',
+                fullPath: '/srv/app',
+                isDirectory: true,
+                isSymlink: false,
+                mode: 0o040755,
+                size: 4096,
+                modified: now,
+            })
+
+            assert.ok(activeDirTransfer)
+            assert.equal(activeDirTransfer.getTotalSize(), 10 + 4096 + 20 + 30)
+            assert.deepEqual(activeDirTransfer.createdDirs, ['ext-dir', 'sub'])
+            assert.deepEqual(activeDirTransfer.createdFiles, [
+                { relativePath: 'regular.txt', mode: 0o100644, size: 10 },
+                { relativePath: 'link-file.bin', mode: 0o100640, size: 4096 },
+                { relativePath: 'ext-dir/nested.txt', mode: 0o100644, size: 20 },
+                { relativePath: 'sub/leaf.txt', mode: 0o100644, size: 30 },
+            ])
+            assert.deepEqual(downloadedPaths, [
+                '/srv/app/regular.txt',
+                '/srv/app/link-file.bin',
+                '/srv/app/ext-dir/nested.txt',
+                '/srv/app/sub/leaf.txt',
+            ])
+            // Regular files and regular directories must not trigger extra stat calls.
+            assert.equal(statCalls.includes('/srv/app/regular.txt'), false)
+            assert.equal(statCalls.includes('/srv/app/sub'), false)
+            assert.equal(statCalls.includes('/srv/app/ext-dir/nested.txt'), false)
+            assert.equal(statCalls.includes('/srv/app/sub/leaf.txt'), false)
+            // Broken symlink produces 1 notification in download pass, not duplicated by size pass.
+            assert.deepEqual(notificationErrors, ['No such file'])
+            assert.equal(activeDirTransfer.isComplete(), true)
+            assert.equal(activeDirTransfer.closed, true)
+        } finally {
+            panel.ngOnDestroy()
+        }
     })
 })

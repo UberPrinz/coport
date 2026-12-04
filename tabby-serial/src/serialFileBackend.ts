@@ -386,12 +386,24 @@ export class SerialFileBackend implements FileBackend {
         let monitor: ReturnType<typeof setInterval> | undefined = undefined
         let finished = false
         let closing: Promise<void> | undefined = undefined
+        const stopMonitor = (): void => {
+            if (monitor) {
+                clearInterval(monitor)
+                monitor = undefined
+            }
+        }
         const closeHandle = (): Promise<void> => {
             if (!id) {
                 return Promise.resolve()
             }
             closing ??= this.handleRequest('close', { id }).then(() => undefined, () => undefined)
             return closing
+        }
+        const optionalTransfer = transfer as {
+            setCommitting?: (committing: boolean) => void
+            consumeCancelRequestedDuringCommit?: () => boolean
+            markCommitted?: () => void
+            setCompleted?: (completed: boolean) => void
         }
 
         try {
@@ -409,7 +421,7 @@ export class SerialFileBackend implements FileBackend {
             }
             monitor = setInterval(() => {
                 if (transfer.isCancelled()) {
-                    clearInterval(monitor)
+                    stopMonitor()
                     void closeHandle()
                 }
             }, this.cancelPollIntervalMs)
@@ -420,12 +432,10 @@ export class SerialFileBackend implements FileBackend {
                     break
                 }
                 if (!data.length) {
+                    stopMonitor()
+                    optionalTransfer.setCommitting?.(true)
                     await this.handleRequest('finish', { id })
                     finished = true
-                    const optionalTransfer = transfer as {
-                        markCommitted?: () => void
-                        setCompleted?: (completed: boolean) => void
-                    }
                     optionalTransfer.markCommitted?.()
                     transfer.setPendingCommit(false)
                     optionalTransfer.setCompleted?.(true)
@@ -444,13 +454,13 @@ export class SerialFileBackend implements FileBackend {
             }
             throw new Error('Upload cancelled')
         } catch (error) {
-            transfer.setStatus(error instanceof Error ? error.message : String(error))
+            optionalTransfer.setCommitting?.(false)
+            const cancelRequested = optionalTransfer.consumeCancelRequestedDuringCommit?.()
+            transfer.setStatus(cancelRequested ? 'Upload cancelled' : error instanceof Error ? error.message : String(error))
             transfer.cancel()
             throw error
         } finally {
-            if (monitor) {
-                clearInterval(monitor)
-            }
+            stopMonitor()
             if (!finished) {
                 await closeHandle()
             }
