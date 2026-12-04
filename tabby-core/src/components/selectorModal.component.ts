@@ -1,5 +1,5 @@
 import { firstBy } from 'thenby'
-import { Component, Input, HostListener, ViewChildren, QueryList, ElementRef } from '@angular/core' // eslint-disable-line @typescript-eslint/no-unused-vars
+import { Component, Input, HostListener, ViewChildren, QueryList, ElementRef, OnInit, OnDestroy } from '@angular/core' // eslint-disable-line @typescript-eslint/no-unused-vars
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap'
 import FuzzySearch from 'fuzzy-search'
 import { orderMatchedSiblings, SelectorOption } from '../api/selector'
@@ -10,15 +10,20 @@ import { orderMatchedSiblings, SelectorOption } from '../api/selector'
     templateUrl: './selectorModal.component.pug',
     styleUrls: ['./selectorModal.component.scss'],
 })
-export class SelectorModalComponent<T> {
+export class SelectorModalComponent<T> implements OnInit, OnDestroy {
     @Input() options: SelectorOption<T>[]
-    @Input() filteredOptions: SelectorOption<T>[]
+    @Input() filteredOptions: SelectorOption<T>[] = []
     @Input() filter = ''
     @Input() name: string
     @Input() selectedIndex = 0
+    @Input() onRefresh?: () => Promise<SelectorOption<T>[]>
+    @Input() refreshTooltip?: string
     hasGroups = false
+    refreshing = false
     @ViewChildren('item') itemChildren: QueryList<ElementRef>
     private preventEdit: boolean
+    private destroyed = false
+    private inFlightRefresh: Promise<void> | null = null
 
     constructor (public modalInstance: NgbActiveModal) {
         this.preventEdit = false
@@ -29,10 +34,22 @@ export class SelectorModalComponent<T> {
         this.hasGroups = this.options.some(x => x.group)
     }
 
+    ngOnDestroy (): void {
+        this.destroyed = true
+    }
+
     @HostListener('keydown', ['$event']) onKeyDown (event: KeyboardEvent): void {
         if (event.key === 'Escape') {
             this.close()
-        } else if (this.filteredOptions.length > 0) {
+            return
+        }
+        if (this.onRefresh && (event.key === 'F5' || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'r'))) {
+            event.preventDefault()
+            event.stopPropagation()
+            void this.refresh()
+            return
+        }
+        if (this.filteredOptions.length > 0) {
             if (event.key === 'PageUp' || event.key === 'ArrowUp' && event.metaKey) {
                 this.selectedIndex -= Math.min(10, Math.max(1, this.selectedIndex))
                 event.preventDefault()
@@ -70,6 +87,45 @@ export class SelectorModalComponent<T> {
         if (event.key === 'Backspace' && this.preventEdit) {
             this.preventEdit = false
         }
+    }
+
+    refresh (): Promise<void> {
+        if (!this.onRefresh || this.destroyed) {
+            return Promise.resolve()
+        }
+        if (this.inFlightRefresh) {
+            return this.inFlightRefresh
+        }
+        const selectedOption = this.filteredOptions[this.selectedIndex] as SelectorOption<T> | undefined
+        const previousKey = selectedOption ? this.optionIdentity(selectedOption) : null
+        const loader = this.onRefresh
+        this.refreshing = true
+        const task = (async () => {
+            try {
+                const refreshed = await loader()
+                if (this.destroyed) {
+                    return
+                }
+                this.options = refreshed
+                this.hasGroups = this.options.some(x => x.group)
+                this.onFilterChange()
+                if (previousKey !== null && this.filteredOptions.length > 0) {
+                    const matchedIndex = this.filteredOptions.findIndex(option => this.optionIdentity(option) === previousKey)
+                    if (matchedIndex >= 0) {
+                        this.selectedIndex = matchedIndex
+                    }
+                }
+            } catch (err) {
+                console.error('Failed to refresh selector options', err)
+            }
+        })().finally(() => {
+            this.refreshing = false
+            if (this.inFlightRefresh === task) {
+                this.inFlightRefresh = null
+            }
+        })
+        this.inFlightRefresh = task
+        return task
     }
 
     onFilterChange (): void {
@@ -118,10 +174,15 @@ export class SelectorModalComponent<T> {
     }
 
     canEditSelected (): boolean {
-        return !this.filter && !!this.filteredOptions[this.selectedIndex].freeInputEquivalent && this.options.some(x => x.freeInputPattern)
+        const current = this.filteredOptions[this.selectedIndex] as SelectorOption<T> | undefined
+        return !this.filter && !!current?.freeInputEquivalent && this.options.some(x => x.freeInputPattern)
     }
 
     close (): void {
         this.modalInstance.dismiss()
+    }
+
+    private optionIdentity (option: SelectorOption<T>): string {
+        return option.key ?? `${option.group ?? ''}\0${option.name}`
     }
 }

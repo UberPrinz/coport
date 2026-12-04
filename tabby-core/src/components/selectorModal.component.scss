@@ -34,9 +34,21 @@
     flex: 1 1 0;
 }
 
+.selector-header {
+    width: 100%;
+}
+
 input {
     border-radius: 0;
     border: none;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.selector-refresh-btn {
+    flex-shrink: 0;
+    padding: 0 14px;
+    text-decoration: none;
 }
 
 profile-icon {

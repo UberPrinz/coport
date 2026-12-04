@@ -1,4 +1,5 @@
 export interface SelectorOption<T> {
+    key?: string // coport: Stable identity across in-place option refreshes.
     name: string
     description?: string
     group?: string
@@ -11,6 +12,11 @@ export interface SelectorOption<T> {
     searchOrderGroup?: string // coport: Preserve rank among matched sibling entries.
     searchOrderPriority?: number
     callback?: (string?) => void
+}
+
+export interface SelectorShowOptions<T> {
+    onRefresh?: () => Promise<SelectorOption<T>[]>
+    refreshTooltip?: string
 }
 
 // coport: Reorder matched siblings without moving unrelated search results.

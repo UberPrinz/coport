@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common'
 import { FormsModule } from '@angular/forms'
 import { NgbModule } from '@ng-bootstrap/ng-bootstrap'
 import { ToastrModule } from 'ngx-toastr'
-import TabbyCoreModule, { ConfigProvider, HotkeyProvider, ProfileProvider } from 'tabby-core'
+import TabbyCoreModule, { ConfigProvider, HotkeyProvider, HotkeysService, ProfileProvider } from 'tabby-core'
 import TabbyTerminalModule from 'tabby-terminal'
 
 import { SerialProfileSettingsComponent } from './components/serialProfileSettings.component'
@@ -25,7 +25,7 @@ import { SerialProfilesService } from './profiles'
     ],
     providers: [
         { provide: ConfigProvider, useClass: SerialConfigProvider, multi: true },
-        { provide: ProfileProvider, useClass: SerialProfilesService, multi: true },
+        { provide: ProfileProvider, useExisting: SerialProfilesService, multi: true },
         // coport: Serial profile views are opened explicitly after a restart.
         { provide: HotkeyProvider, useClass: SerialHotkeyProvider, multi: true },
     ],
@@ -34,7 +34,18 @@ import { SerialProfilesService } from './profiles'
         SerialTabComponent,
     ],
 })
-export default class SerialModule { } // eslint-disable-line @typescript-eslint/no-extraneous-class
+export default class SerialModule { // eslint-disable-line @typescript-eslint/no-extraneous-class
+    private constructor (
+        hotkeys: HotkeysService,
+        serialProfiles: SerialProfilesService,
+    ) {
+        hotkeys.hotkey$.subscribe(hotkey => {
+            if (hotkey === 'serial') {
+                void serialProfiles.openSerialQuickSelector()
+            }
+        })
+    }
+}
 
 export { SerialTabComponent }
-export { SerialSession } from './api'
+export { SerialSession, SerialIpcError } from './api'

@@ -200,17 +200,142 @@ export class ProfilesService {
     }
 
     async launchProfile (profile: PartialProfile<Profile>): Promise<void> {
-        await this.openNewTabForProfile(profile)
+        const tab = await this.openNewTabForProfile(profile)
+        if (!tab) {
+            return
+        }
 
+        const recentEntry = this.prepareRecentProfileEntry(profile, tab)
         let recentProfiles: PartialProfile<Profile>[] = JSON.parse(window.localStorage['recentProfiles'] ?? '[]')
         if (this.config.store.terminal.showRecentProfiles > 0) {
-            recentProfiles = recentProfiles.filter(x => x.group !== profile.group || x.name !== profile.name)
-            recentProfiles.unshift(profile)
+            const recentIds = new Set(recentEntry.type === 'serial' ? this.getProfileBlacklistIds(recentEntry) : [])
+            recentProfiles = recentProfiles.filter(x =>
+                (x.group !== recentEntry.group || x.name !== recentEntry.name) &&
+                (!x.id || !recentIds.has(x.id)),
+            )
+            recentProfiles.unshift(recentEntry)
             recentProfiles = recentProfiles.slice(0, this.config.store.terminal.showRecentProfiles)
         } else {
             recentProfiles = []
         }
         window.localStorage['recentProfiles'] = JSON.stringify(recentProfiles)
+    }
+
+    getProfileBlacklistIds (profile: PartialProfile<Profile>): string[] {
+        const ids = new Set<string>()
+        if (profile.id) {
+            ids.add(profile.id)
+            if (profile.type === 'serial') {
+                if (profile.id.startsWith('serial:port-devcu-')) {
+                    ids.add('serial:port-devtty-' + profile.id.slice('serial:port-devcu-'.length))
+                } else if (profile.id.startsWith('serial:port-devtty-')) {
+                    ids.add('serial:port-devcu-' + profile.id.slice('serial:port-devtty-'.length))
+                }
+            }
+        }
+        if (profile.type === 'serial' && profile.isBuiltin && typeof profile.options?.port === 'string') {
+            const darwinMatch = /^\/dev\/(?:cu|tty)\.(.+)$/.exec(profile.options.port)
+            if (darwinMatch) {
+                ids.add(`serial:port-${slugify(`/dev/cu.${darwinMatch[1]}`).replace('.', '-')}`)
+                ids.add(`serial:port-${slugify(`/dev/tty.${darwinMatch[1]}`).replace('.', '-')}`)
+            }
+        }
+        return [...ids]
+    }
+
+    isProfileBlacklisted (profile: PartialProfile<Profile>): boolean {
+        const blacklist: string[] = this.config.store.profileBlacklist ?? []
+        if (!blacklist.length) {
+            return false
+        }
+        return this.getProfileBlacklistIds(profile).some(id => blacklist.includes(id))
+    }
+
+    blacklistProfile (profile: PartialProfile<Profile>): void {
+        const canonicalId = profile.type === 'serial' && profile.id?.startsWith('serial:port-devtty-')
+            ? 'serial:port-devcu-' + profile.id.slice('serial:port-devtty-'.length)
+            : profile.id
+        if (!canonicalId) {
+            return
+        }
+        const blacklist: string[] = this.config.store.profileBlacklist ?? []
+        if (!blacklist.includes(canonicalId)) {
+            this.config.store.profileBlacklist = [...blacklist, canonicalId]
+        }
+    }
+
+    unblacklistProfile (profile: PartialProfile<Profile>): void {
+        const ids = new Set(this.getProfileBlacklistIds(profile))
+        if (!ids.size) {
+            return
+        }
+        const blacklist: string[] = this.config.store.profileBlacklist ?? []
+        this.config.store.profileBlacklist = blacklist.filter(x => !ids.has(x))
+    }
+
+    async resolveRecentProfile (recent: PartialProfile<Profile>): Promise<PartialProfile<Profile>> {
+        const normalized: PartialProfile<Profile> = deepClone(recent)
+        if (normalized.type === 'serial') {
+            if (typeof normalized.options?.port === 'string') {
+                normalized.options.port = normalized.options.port.replace(/^\/dev\/tty\./, '/dev/cu.')
+            }
+            if (normalized.id?.startsWith('serial:port-devtty-')) {
+                normalized.id = 'serial:port-devcu-' + normalized.id.slice('serial:port-devtty-'.length)
+            }
+        }
+
+        if (!normalized.id) {
+            return normalized
+        }
+
+        const profiles = await this.getProfiles()
+        const aliasSet = new Set(normalized.type === 'serial' ? this.getProfileBlacklistIds(normalized) : [normalized.id])
+        const match = profiles.find(x => x.id && (x.id === normalized.id || aliasSet.has(x.id)))
+        if (!match) {
+            return normalized
+        }
+
+        if (match.type === 'serial' && match.isBuiltin) {
+            const mergedOptions: Record<string, any> = { ...(normalized.options ?? {}) }
+            for (const [key, value] of Object.entries(match.options ?? {})) {
+                if (value !== undefined && value !== null) {
+                    mergedOptions[key] = value
+                }
+            }
+            if (typeof mergedOptions.port === 'string') {
+                mergedOptions.port = mergedOptions.port.replace(/^\/dev\/tty\./, '/dev/cu.')
+            }
+            return {
+                ...deepClone(match),
+                options: mergedOptions,
+            }
+        }
+
+        return match
+    }
+
+    private prepareRecentProfileEntry (profile: PartialProfile<Profile>, tab: BaseTabComponent): PartialProfile<Profile> {
+        if (profile.type !== 'serial') {
+            return profile
+        }
+        const entry: PartialProfile<Profile> = deepClone(profile)
+        const tabOptions = (tab as any)?.profile?.options
+        const nextOptions: Record<string, any> = { ...(entry.options ?? {}) }
+        if (tabOptions && typeof tabOptions === 'object') {
+            for (const key of ['port', 'baudrate', 'databits', 'stopbits', 'parity', 'rtscts', 'xon', 'xoff', 'xany']) {
+                if (tabOptions[key] !== undefined && tabOptions[key] !== null) {
+                    nextOptions[key] = tabOptions[key]
+                }
+            }
+        }
+        if (typeof nextOptions.port === 'string') {
+            nextOptions.port = nextOptions.port.replace(/^\/dev\/tty\./, '/dev/cu.')
+        }
+        if (entry.id?.startsWith('serial:port-devtty-')) {
+            entry.id = 'serial:port-devcu-' + entry.id.slice('serial:port-devtty-'.length)
+        }
+        entry.options = nextOptions
+        return entry
     }
 
     static getProfileHotkeyName (profile: PartialProfile<Profile>): string {
@@ -261,7 +386,7 @@ export class ProfilesService {
 
     private serialSelectorOrder (profile: PartialProfile<Profile>): Partial<SelectorOption<void>> {
         if (profile.type === 'serial') {
-            const match = /^\/dev\/cu\.(wchusbserial|usbserial-)(.+)$/.exec(String(profile.options?.port ?? ''))
+            const match = /^\/dev\/(?:cu|tty)\.(wchusbserial|usbserial-)(.+)$/.exec(String(profile.options?.port ?? ''))
             if (match) {
                 return { searchOrderGroup: match[2], searchOrderPriority: match[1] === 'wchusbserial' ? 0 : 1 }
             }
@@ -276,104 +401,119 @@ export class ProfilesService {
 
         return new Promise<PartialProfile<Profile>|null>(async (resolve, reject) => {
             try {
-                const recentProfiles = this.getRecentProfiles()
+                const buildOptions = async (): Promise<SelectorOption<void>[]> => {
+                    const recentProfiles = this.getRecentProfiles()
 
-                let options: SelectorOption<void>[] = recentProfiles.map((p, i) => ({
-                    ...this.selectorOptionForProfile(p),
-                    ...this.serialSelectorOrder(p),
-                    group: this.translate.instant('Recent'),
-                    icon: 'fas fa-history',
-                    color: p.color ?? undefined,
-                    weight: i - (recentProfiles.length + 1),
-                    callback: async () => {
-                        if (p.id) {
-                            p = (await this.getProfiles()).find(x => x.id === p.id) ?? p
-                        }
-                        resolve(p)
-                    },
-                }))
-                if (recentProfiles.length) {
-                    options.push({
-                        name: this.translate.instant('Clear recent profiles'),
+                    let options: SelectorOption<void>[] = recentProfiles.map((p, i) => ({
+                        ...this.selectorOptionForProfile(p),
+                        ...this.serialSelectorOrder(p),
+                        key: `recent:${p.id ?? p.name}:${i}`,
                         group: this.translate.instant('Recent'),
-                        icon: 'fas fa-eraser',
-                        weight: -1,
+                        icon: 'fas fa-history',
+                        color: p.color ?? undefined,
+                        weight: i - (recentProfiles.length + 1),
                         callback: async () => {
-                            window.localStorage.removeItem('recentProfiles')
-                            this.config.save()
-                            resolve(null)
+                            const resolved = await this.resolveRecentProfile(p)
+                            resolve(resolved)
                         },
-                    })
-                }
-
-                let profiles = await this.getProfiles()
-
-                if (!this.config.store.terminal.showBuiltinProfiles) {
-                    profiles = profiles.filter(x => !x.isBuiltin)
-                } else {
-                    profiles = profiles.map(p => {
-                        if (p.isBuiltin) { p.group = 'Built-in' }
-                        if (!p.icon) { p.icon = 'fas fa-network-wired' }
-                        return p
-                    })
-                }
-
-                profiles = profiles.filter(x => !x.isTemplate)
-
-                profiles = profiles.filter(x => x.id && !this.config.store.profileBlacklist.includes(x.id))
-
-                options = [...options, ...profiles.map((p): SelectorOption<void> => ({
-                    ...this.selectorOptionForProfile(p),
-                    // coport: Preserve the driver preference of built-in serial ports.
-                    weight: p.isBuiltin ? (p.type === 'serial' ? p.weight ?? 2 : 2) : 1,
-                    ...this.serialSelectorOrder(p),
-                    callback: () => resolve(p),
-                }))]
-
-                // coport: A manually entered Apple port can also appear in Recents.
-                const wchGroups = new Set(options.filter(option => option.searchOrderPriority === 0)
-                    .map(option => option.searchOrderGroup))
-                const appleDriverNote = '苹果驱动，高波特率可能失真'
-                for (const option of options) {
-                    if (option.searchOrderPriority === 1 && wchGroups.has(option.searchOrderGroup) &&
-                        !option.name.includes(appleDriverNote)) {
-                        option.description = [option.description, appleDriverNote].filter(Boolean).join(' · ')
-                    }
-                }
-
-                try {
-                    const { SettingsTabComponent } = window['nodeRequire']('tabby-settings')
-                    options.push({
-                        name: this.translate.instant('Manage profiles'),
-                        icon: 'fas fa-window-restore',
-                        weight: 10,
-                        callback: () => {
-                            this.app.openNewTabRaw({
-                                type: SettingsTabComponent,
-                                inputs: { activeTab: 'profiles' },
-                            })
-                            resolve(null)
-                        },
-                    })
-                } catch { }
-
-                this.getProviders().forEach(provider => {
-                    if (provider instanceof QuickConnectProfileProvider) {
+                    }))
+                    if (recentProfiles.length) {
                         options.push({
-                            name: this.translate.instant('Quick connect'),
-                            freeInputPattern: this.translate.instant('Connect to "%s"...'),
-                            description: `(${provider.name.toUpperCase()})`,
-                            icon: 'fas fa-arrow-right',
-                            weight: provider.id !== this.config.store.defaultQuickConnectProvider ? 1 : 0,
-                            callback: query => {
-                                const profile = provider.quickConnect(query)
-                                resolve(profile)
+                            key: 'action:clear-recent',
+                            name: this.translate.instant('Clear recent profiles'),
+                            group: this.translate.instant('Recent'),
+                            icon: 'fas fa-eraser',
+                            weight: -1,
+                            callback: async () => {
+                                window.localStorage.removeItem('recentProfiles')
+                                this.config.save()
+                                resolve(null)
                             },
                         })
                     }
-                })
 
-                await this.selector.show(this.translate.instant('Select profile or enter an address'), options).catch(() => reject())
+                    let profiles = await this.getProfiles()
+
+                    if (!this.config.store.terminal.showBuiltinProfiles) {
+                        profiles = profiles.filter(x => !x.isBuiltin)
+                    } else {
+                        profiles = profiles.map(p => {
+                            if (p.isBuiltin) { p.group = 'Built-in' }
+                            if (!p.icon) { p.icon = 'fas fa-network-wired' }
+                            return p
+                        })
+                    }
+
+                    profiles = profiles.filter(x => !x.isTemplate)
+
+                    profiles = profiles.filter(x => x.id && !this.isProfileBlacklisted(x))
+
+                    options = [...options, ...profiles.map((p): SelectorOption<void> => ({
+                        ...this.selectorOptionForProfile(p),
+                        key: `profile:${p.id ?? p.name}`,
+                        // coport: Preserve the driver preference of built-in serial ports.
+                        weight: p.isBuiltin ? (p.type === 'serial' ? p.weight ?? 2 : 2) : 1,
+                        ...this.serialSelectorOrder(p),
+                        callback: () => resolve(p),
+                    }))]
+
+                    // coport: A manually entered Apple port can also appear in Recents.
+                    const wchGroups = new Set(options.filter(option => option.searchOrderPriority === 0)
+                        .map(option => option.searchOrderGroup))
+                    const appleDriverNote = '苹果驱动，高波特率可能失真'
+                    for (const option of options) {
+                        if (option.searchOrderPriority === 1 && wchGroups.has(option.searchOrderGroup) &&
+                            !option.name.includes(appleDriverNote) && !option.description?.includes(appleDriverNote)) {
+                            option.description = [option.description, appleDriverNote].filter(Boolean).join(' · ')
+                        }
+                    }
+
+                    try {
+                        const { SettingsTabComponent } = window['nodeRequire']('tabby-settings')
+                        options.push({
+                            key: 'action:manage-profiles',
+                            name: this.translate.instant('Manage profiles'),
+                            icon: 'fas fa-window-restore',
+                            weight: 10,
+                            callback: () => {
+                                this.app.openNewTabRaw({
+                                    type: SettingsTabComponent,
+                                    inputs: { activeTab: 'profiles' },
+                                })
+                                resolve(null)
+                            },
+                        })
+                    } catch { }
+
+                    this.getProviders().forEach(provider => {
+                        if (provider instanceof QuickConnectProfileProvider) {
+                            options.push({
+                                key: `quick:${provider.id}`,
+                                name: this.translate.instant('Quick connect'),
+                                freeInputPattern: this.translate.instant('Connect to "%s"...'),
+                                description: `(${provider.name.toUpperCase()})`,
+                                icon: 'fas fa-arrow-right',
+                                weight: provider.id !== this.config.store.defaultQuickConnectProvider ? 1 : 0,
+                                callback: query => {
+                                    const profile = provider.quickConnect(query)
+                                    resolve(profile)
+                                },
+                            })
+                        }
+                    })
+
+                    return options
+                }
+
+                const options = await buildOptions()
+                await this.selector.show(
+                    this.translate.instant('Select profile or enter an address'),
+                    options,
+                    {
+                        onRefresh: buildOptions,
+                        refreshTooltip: this.translate.instant('Refresh profiles and serial ports (⌘R / F5)'),
+                    },
+                ).catch(() => reject())
             } catch (err) {
                 reject(err)
             }
