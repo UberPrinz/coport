@@ -53,3 +53,53 @@ M2 可接入定版 IPC 并实现前端重连。M3 跑完整 wire 套件前，需
 ### M2 交接
 
 前端交互、重连控制器、选择器原地刷新与 `Alt-K` 均已就绪并编译通过；按中间里程碑规则跳过内部代码审查与完整 macOS 打包。下一阶段交接 M3（Codex）更新并扩展跨端仿真脚本（`smoke.mjs`、`coport_serial.py`、`serial-core.cjs`、`wire_test.py` 持有者适配），完成全量 L0–L3（含签名打包、窄分屏工具栏/冲突 UI/自动重连/Alt-K 仿真与既有回归）及统一代码审查前置收尾。
+
+## M3 跨端仿真与全量 L0–L3 验证
+
+功能分支 `feat/serial-ux-reliability`，本阶段从 `94ec18092180433ba05b2cfbdee0726615e43915` 开始。以下命令在实现提交 `ced5b76bbd701a3cfa9cffc67fe398c7a8977996` 上运行。被测签名包为 `dist/coport-serial-ux/mac-arm64/Coport.app`。环境为 macOS 27.0.1 arm64、Node 26.4.0、Yarn 1.22.22、Electron 43.7.0。打包仿真使用隔离的 userData 与 MCP socket，串口收发使用私有 PTY。21 项清单命令与 2 项补充回归全部退出 0。
+
+**本次实测修复。** macOS 热键识别器生成 `⌥-K`，串口快捷键使用平台提供的修饰键名。切口或接回冲突会话时，嵌套 ConfigProxy 会写回已保存的 Profile，标签现使用独立的参数对象。串口会话曾把用户选择的软链接改写为首次连接的 PTY 路径，导致换设备后重试旧节点。标签现保留重试目标，主进程仍按设备身份及规范路径仲裁。MCP 容量夹具为 16 台设备各保留一个连接，几何夹具为需要后台保活的阶段显式持有 MCP 绑定。
+
+```sh
+export ELECTRON_BIN="$PWD/dist/coport-m0/electron/Electron.app/Contents/MacOS/Electron"
+export BUNDLE="$PWD/dist/coport-serial-ux/mac-arm64/Coport.app"
+```
+
+| 命令 | 退出码 | 耗时（秒） | 核对结果 |
+|---|---:|---:|---|
+| `node scripts/coport/sim/build-fixtures.mjs` | 0 | 1.8 | 编译原生 addon、IOSSIOSPEED 实参探针、主进程 TS 与 Dock 重开夹具。 |
+| `node --test scripts/coport/sim/serial-arbitration.test.cjs scripts/coport/sim/mcp-peer-uid.test.cjs` | 0 | 2.68 | 23 项通过。外部 UID 拒绝、持锁前后 termios、版本过期替换、UI 取消与 MCP 引用、速率实参、16 台上限。 |
+| `node --experimental-strip-types --test tabby-serial/test/serialReconnect.test.ts scripts/coport/sim/serial-profiles.test.mjs scripts/coport/sim/local-folder-shell.test.mjs tabby-local/test/localDirectoryQuickOpen.test.ts` | 0 | 0.81 | 34 项通过。控制器 35 s、单并发、500/1000 ms、端口归一/黑名单、目录与 shell 回归。 |
+| `yarn run test:ssh-term` | 0 | 0.76 | 47 项通过，覆盖 SSH 与文件面板回归。 |
+| `yarn run test:unit` | 0 | 0.79 | 11 项通过，覆盖 BaseSession 销毁与输出缓冲、WebGL 前端及 Electron 回归。 |
+| `yarn run lint` | 0 | 17.51 | ESLint 检查仓库 TS 源码。 |
+| `yarn run build` | 0 | 39.38 | 原生扩展、typings 和各模块 webpack 构建成功。日志含 Sass、webpack 依赖及未使用 TS 文件告警。 |
+| `node scripts/prepackage-plugins.mjs` | 0 | 3.15 | 内置插件预打包成功。 |
+| `COPORT_ELECTRON_DIST="$PWD/dist/coport-m0/electron" COPORT_BUILD_OUTPUT=dist/coport-serial-ux node scripts/build-macos.mjs` | 0 | 37.72 | 使用 macOS arm64 本地 Electron 43.7.0，生成 ad-hoc 签名应用、DMG 与 ZIP。 |
+| `codesign --verify --deep --strict dist/coport-serial-ux/mac-arm64/Coport.app && codesign --verify --strict dist/coport-serial-ux/mac-arm64/Coport.app/Contents/MacOS/coport-mcp` | 0 | 0.24 | 应用 deep/strict 和内置 coport-mcp strict 两项验证均成功。 |
+| `python3 -B scripts/coport/sim/coport_serial.py "$ELECTRON_BIN" --extended` | 0 | 2.74 | UI 先开、AI 先开与并发别名打开均共享一代。每轮 fd 1→0，在线 57600。开机噪声后的半行互斥与终端回报字节一致。 |
+| `python3 -B scripts/coport/sim/coport_serial.py "$BUNDLE" --lifecycle` | 0 | 16.3 | MCP 关窗保活、后台收发、重开同一代恢复快照、在线 57600、显式断开及退出零 fd。登录脚本仅执行一次。 |
+| `python3 -B scripts/coport/sim/coport_serial.py "$BUNDLE" --geometry` | 0 | 11.8 | 有 MCP 时无窗保持 1 个应用 fd 并恢复 120/80 列栅格。无 MCP 关标签、关窗后系统 lsof 均为 0，外部进程立即独占并双向收发。 |
+| `python3 -B scripts/coport/sim/coport_serial.py "$BUNDLE" --hex-monitor` | 0 | 9.75 | 十六进制模式保持原始快照字节，终端自动应答 0 字节。后台同代挂回，断开无 fd。 |
+| `python3 -B scripts/coport/sim/coport_serial.py "$BUNDLE" --split-attach` | 0 | 14.59 | 分帧 UTF-8/CSI、颜色与光标重放、快照/实时帧序、挂接超时重试、取消、掉线关闭标签通过。 |
+| `python3 -B scripts/coport/sim/coport_serial.py "$BUNDLE" --serial-ux` | 0 | 52.16 | 用户路径明细见下表。上线、解锁、拔插后的双向收发分别耗时 333、1053、567 ms。 |
+| `python3 -B scripts/coport/sim/wire_test.py "$BUNDLE"` | 0 | 12.84 | MCP 工具响应与 Swift 契约一致。别名 1 fd，孤立半行 1.66 ms 拒写。40 次受压回报、16 台持有、第 17 台 queue_full、满额跨绑定复用通过。 |
+| `python3 -B scripts/coport/sim/coport_history.py "$BUNDLE"` | 0 | 6.58 | 历史末行索引 20000，清屏后游标连续，长轮询唤醒。长行 16383 字节，私有原始输出未落盘。 |
+| `python3 -B scripts/coport/sim/shim_autostart.py "$BUNDLE"` | 0 | 0.56 | 隔离冷启动 436.59 ms。socket 可用，renderer target 为 0，兼容旧 --tabby 标志。 |
+| `scripts/coport/sim/serial_exec.sh "$BUNDLE"` | 0 | 55.3 | 200 次命令样本，239 项检查。回显、退出状态、噪声、限额与仲裁通过。 |
+| `node scripts/coport/check-upstream-diff.mjs` | 0 | 0.08 | Coport upstream diff passed against 54869e10 (182 registered paths) |
+| `python3 -B scripts/coport/sim/coport_serial.py "$ELECTRON_BIN" --timeout` | 0 | 15.71 | 延迟物理打开被回收，实测 15004.2 ms 超时，主进程 fd 为 0。 |
+| `python3 -B scripts/coport/sim/coport_serial.py "$ELECTRON_BIN" --open-noise` | 0 | 0.69 | 真实 PTY 开机噪声后自动应答、输入仲裁与半行互斥字节精确匹配。 |
+
+### 打包应用用户路径
+
+| 需求 | 观测与断言 |
+|---|---|
+| S2 | 无 MCP 时分别关闭标签与窗口。系统 `lsof` 为 0，Python 进程立即执行非阻塞独占锁并与同一 PTY 双向传输。两个 MCP 绑定依次关闭，引用从 2 降到 1 时仍有 1 个 fd，最后断开后归零。关窗后台保留历史、同代挂回和断开后只读历史分见 lifecycle、geometry、hex-monitor。 |
+| S3 | MCP 持 115200，请求 921600 的标签保留，冲突条显示 115200 与一个 AI/MCP 绑定。接回保留 generation。替换在 230400 与 921600 两档生成新 generation，过渡采样均 ≤1 fd，关标签后归零。230400 使用原打包驱动。Darwin PTY 对 921600 的 IOSSIOSPEED 返回 ENOTTY，此用例仅对本次私有 PTY 的该档打开使用同源码 ioctl 夹具，核验 speed_t 实参。真实线速留给 G3。 |
+| S4/S5 | 外部持锁时 4 次尝试，间隔 1004–1008 ms。保留外部设置的完整 termios。离线稳态 61 次尝试，跨度 30.37 s，间隔 502–510 ms，无重叠。周期采样私有 PTY fd 为 0。等待时回车立即触发一次探测且设备收 0 字节，暂停期间计数不变。关闭标签后计数和 fd 稳定。 |
+| 热插拔 | 关闭实际 PTY master，同一软链接指向第二个私有 PTY 后重新接通。原 xterm 缓冲仍含掉线前标记，重连期间没有新的 RIS 清屏。新旧设备均以真实收发确认。 |
+| S6 | 连接和在线改速后逐项读取 userData 下的 `coport-serial-settings.json`，检查版本、时间、速率和线路参数。内置选择和在线 Recent 沿用 19200，无需选择波特率。拔除后从 Recent 打开直接进入等待。 |
+| S7 | 360 px 窗口下在 Connected / Waiting / Disconnected 三态逐个检查端口、速率及相应动作按钮边界和可用宽度。各态均实际切口、改速。Alt-K 唤起专用列表并显示后台会话。共 11 次原地刷新耗时 4–84 ms，保留搜索词和原输入框。PTY 由测试在真实扫描结果中补入以供 UI 选择。 |
+
+全部自动化门禁通过，交回编排方发起唯一一次统一独立审查。G3 的 FTDI/CH340 实机热插拔、高波特率收发和 WindTerm 交替占用仍待验收。本阶段无推送或 MR。
