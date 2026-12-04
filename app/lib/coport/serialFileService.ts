@@ -28,6 +28,7 @@ interface Transfer {
 export class SerialFileService {
     private owner = Symbol('serial files')
     private nonce = ''
+    private controlInterrupts = 0
     private changed = performance.now()
     private state: State = 'idle'
     private caps?: Capabilities
@@ -71,7 +72,7 @@ export class SerialFileService {
         this.queue = result.then(() => undefined, error => {
             this.log('error', { code: error.code, reason: error.reason })
         }).finally(() => {
-            if (!this.transfer && this.state === 'leased') {
+            if (!this.gone && !this.transfer && this.state === 'leased') {
                 this.idleTimer = setTimeout(() => { void this.ordered(() => this.release()).catch(() => undefined) }, 500)
             }
         })
@@ -79,7 +80,11 @@ export class SerialFileService {
     }
 
     private send (data: string | Buffer) {
-        return this.session.hub.leaseWrite(this.owner, Buffer.isBuffer(data) ? data : Buffer.from(data))
+        const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data)
+        for (let offset = bytes.indexOf(3); offset >= 0; offset = bytes.indexOf(3, offset + 1)) {
+            this.controlInterrupts++
+        }
+        return this.session.hub.leaseWrite(this.owner, bytes)
     }
 
     private exchange (send: () => void, accept: (packet: Packet) => 'done' | 'progress' | undefined, ms: number): Promise<void> {
@@ -124,14 +129,21 @@ export class SerialFileService {
         const session = this.session
         const hub = session.hub
         let probed = false
+        let probePending = false
+        const probeSent = () => { probePending = false }
         let deadline = hub.lastWriteAt + 1500
         for (;;) {
             const { current_line: line } = await session.afterOutput(() => session.terminal.history.prompt())
             if (signal?.aborted) { throw new FileFailure('channel_lost') }
+            if (probePending && hub.connected && Date.now() < deadline) {
+                await delay(25)
+                continue
+            }
             this.hardReady(line)
             const recent = session.promptWatch.latest
             if (recent && recent.writeSeq === hub.writeSeq) {
                 hub.acquireLease(this.owner)
+                this.controlInterrupts = 0
                 this.nonce = randomBytes(2).toString('hex')
                 session.demux = new ConsoleDemux(this.nonce, PROMPT_LINE.test(line) ? line : undefined, packet => {
                     if (packet.kind === 'frame' && packet.value === 'Z' && this.state === 'leased') {
@@ -144,7 +156,7 @@ export class SerialFileService {
                         this.gate?.accept(packet)
                     }
                 })
-                this.log('acquire', { result: 'ready', basis: probed ? 'probe' : 'passive', writeSeqDelta: hub.writeSeq - recent.writeSeq, lineLength: line.length, lineTail: line.slice(-16) })
+                this.log('acquire', { result: 'ready', basis: probed ? 'probe' : 'passive', probeBytes: probed ? 1 : 0, writeSeqDelta: hub.writeSeq - recent.writeSeq, lineLength: line.length, lineTail: line.slice(-16) })
                 break
             }
             if (Date.now() < deadline) {
@@ -152,7 +164,8 @@ export class SerialFileService {
                 continue
             }
             if (!probe || probed) { throw new FileFailure('not_ready', 'not_at_prompt') }
-            hub.enqueue(Buffer.from('\r'), Symbol('file probe'))
+            probePending = true
+            hub.enqueue(Buffer.from('\r'), Symbol('file probe'), probeSent)
             probed = true
             deadline = Date.now() + 1500
         }
@@ -192,7 +205,7 @@ export class SerialFileService {
             const writeSeq = this.session.hub.writeSeq
             this.session.hub.releaseLease(this.owner, { promptRestored: restored })
             this.session.displayBytesRead(bytes, 0, writeSeq)
-            this.log('release', { restored, settleDecision: restored ? 'suppressed' : 'passed', passthroughLines: demux.passthroughLines, hiddenBytes: demux.hiddenBytes, passthroughBytes: demux.passthroughBytes + bytes.length })
+            this.log('release', { controlInterrupts: this.controlInterrupts, restored, settleDecision: restored ? 'suppressed' : 'passed', passthroughLines: demux.passthroughLines, hiddenBytes: demux.hiddenBytes, passthroughBytes: demux.passthroughBytes + bytes.length })
             this.publish('idle')
         })
     }
