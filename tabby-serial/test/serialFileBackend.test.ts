@@ -584,10 +584,11 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
         assert.equal(download.isCancelled(), true)
     })
 
-    it('serializes concurrent uploads, keeps pendingCommit until finish, chunks writes, and supports 0-byte files', async () => {
+    it('serializes concurrent uploads, runs verify before finish, keeps pendingCommit until finish, chunks writes, and supports 0-byte files', async () => {
         const timeline: string[] = []
         const writtenSizes: number[] = []
         let nextId = 0
+        let verifyPendingSnapshot = false
         let finishPendingSnapshot = false
         let upload1Ref: MemoryUpload | undefined = undefined
 
@@ -600,6 +601,13 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
             if (channel === 'coport-serial-fs:write') {
                 writtenSizes.push(args.bytes.length)
                 timeline.push(`write:${args.id}:${args.bytes.length}`)
+                return { ok: true, result: null }
+            }
+            if (channel === 'coport-serial-fs:verify') {
+                if (args.id === 'up-1' && upload1Ref) {
+                    verifyPendingSnapshot = upload1Ref.isComplete()
+                }
+                timeline.push(`verify:${args.id}`)
                 return { ok: true, result: null }
             }
             if (channel === 'coport-serial-fs:finish') {
@@ -628,6 +636,7 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
             backend.upload('/tmp/empty.bin', upload2),
         ])
 
+        assert.equal(verifyPendingSnapshot, false, 'upload must stay pendingCommit during verify')
         assert.equal(finishPendingSnapshot, false, 'upload must stay pendingCommit until finish resolves')
         assert.equal(upload1.isComplete(), true)
         assert.equal(upload2.isComplete(), true)
@@ -635,13 +644,15 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
         assert.equal(upload2.closed, true)
         assert.ok(writtenSizes.every(len => len > 0 && len <= 64 * 1024))
         assert.equal(writtenSizes.reduce((sum, len) => sum + len, 0), payload1.length)
-        // Strict serialization: first file finishes before second file starts push.
+        // Strict serialization: first file verifies and finishes before second file starts push.
+        assert.ok(timeline.indexOf('verify:up-1') < timeline.indexOf('finish:up-1'))
         assert.ok(timeline.indexOf('finish:up-1') < timeline.indexOf('push:/tmp/empty.bin:0'))
-        assert.deepEqual(timeline.slice(-2), ['push:/tmp/empty.bin:0', 'finish:up-2'])
+        assert.deepEqual(timeline.slice(-3), ['push:/tmp/empty.bin:0', 'verify:up-2', 'finish:up-2'])
     })
 
     it('invokes close without finish when an upload is cancelled mid-transfer', async () => {
         let closeCount = 0
+        let verifyCount = 0
         let finishCount = 0
         let releaseWrite: ((value: unknown) => void) | undefined = undefined
         const backend = new SerialFileBackend({
@@ -655,6 +666,10 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
                     return new Promise(resolve => {
                         releaseWrite = resolve
                     })
+                }
+                if (channel === 'coport-serial-fs:verify') {
+                    verifyCount++
+                    return { ok: true, result: null }
                 }
                 if (channel === 'coport-serial-fs:finish') {
                     finishCount++
@@ -675,12 +690,150 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
 
         await assert.rejects(() => backend.upload('/tmp/big.bin', upload), /cancelled/i)
         assert.equal(closeCount, 1)
+        assert.equal(verifyCount, 0)
         assert.equal(finishCount, 0)
         assert.equal(upload.isCancelled(), true)
         assert.equal(upload.isComplete(), false)
     })
 
-    it('keeps upload committed without abort close when transfer.cancel() fires during finish IPC and finish resolves', async () => {
+    it('invokes close with 0 finish IPC calls when transfer.cancel() fires during verify IPC', async () => {
+        let verifyCount = 0
+        let finishCount = 0
+        let closeCount = 0
+        let releaseVerify: ((value: unknown) => void) | undefined = undefined
+        const backend = new SerialFileBackend({
+            generation: 'gen-verify-cancel',
+            cancelPollIntervalMs: 10,
+            invoke: async (channel, args: any) => {
+                if (channel === 'coport-serial-fs:push') {
+                    return { ok: true, result: { id: 'up-verify-cancel' } }
+                }
+                if (channel === 'coport-serial-fs:write') {
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:verify') {
+                    verifyCount++
+                    assert.deepEqual(args, { id: 'up-verify-cancel' })
+                    setTimeout(() => upload.cancel(), 5)
+                    return new Promise(resolve => {
+                        releaseVerify = resolve
+                    })
+                }
+                if (channel === 'coport-serial-fs:finish') {
+                    finishCount++
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:close') {
+                    assert.deepEqual(args, { id: 'up-verify-cancel' })
+                    closeCount++
+                    releaseVerify?.({ ok: false, error: { code: 'cancelled', retryable: false } })
+                    return { ok: true, result: null }
+                }
+                throw new Error(`Unexpected channel: ${channel}`)
+            },
+        })
+
+        const upload = new MemoryUpload('verify-cancel.bin', Uint8Array.from([1, 2, 3, 4]))
+        await assert.rejects(() => backend.upload('/tmp/verify-cancel.bin', upload), /cancelled/i)
+
+        assert.equal(verifyCount, 1)
+        assert.equal(closeCount, 1)
+        assert.equal(finishCount, 0)
+        assert.equal(upload.isCancelled(), true)
+        assert.equal(upload.isComplete(), false)
+    })
+
+    it('aborts with 0 finish IPC calls when transfer.cancel() fires right before verify resolves', async () => {
+        let verifyCount = 0
+        let finishCount = 0
+        let closeCount = 0
+        const backend = new SerialFileBackend({
+            generation: 'gen-verify-race',
+            cancelPollIntervalMs: 500,
+            invoke: async (channel, args: any) => {
+                if (channel === 'coport-serial-fs:push') {
+                    return { ok: true, result: { id: 'up-verify-race' } }
+                }
+                if (channel === 'coport-serial-fs:write') {
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:verify') {
+                    verifyCount++
+                    assert.deepEqual(args, { id: 'up-verify-race' })
+                    upload.cancel()
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:finish') {
+                    finishCount++
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:close') {
+                    assert.deepEqual(args, { id: 'up-verify-race' })
+                    closeCount++
+                    return { ok: true, result: null }
+                }
+                throw new Error(`Unexpected channel: ${channel}`)
+            },
+        })
+
+        const upload = new MemoryUpload('verify-race.bin', Uint8Array.from([4, 3, 2, 1]))
+        await assert.rejects(() => backend.upload('/tmp/verify-race.bin', upload), /Upload cancelled/)
+
+        assert.equal(verifyCount, 1)
+        assert.equal(finishCount, 0)
+        assert.equal(closeCount, 1)
+        assert.equal(upload.isCancelled(), true)
+        assert.equal(upload.isComplete(), false)
+    })
+
+    it('invokes close with 0 finish IPC calls and preserves error status when verify fails', async () => {
+        let verifyCount = 0
+        let finishCount = 0
+        let closeCount = 0
+        const backend = new SerialFileBackend({
+            generation: 'gen-verify-mismatch',
+            cancelPollIntervalMs: 10,
+            invoke: async (channel, args: any) => {
+                if (channel === 'coport-serial-fs:push') {
+                    return { ok: true, result: { id: 'up-verify-mismatch' } }
+                }
+                if (channel === 'coport-serial-fs:write') {
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:verify') {
+                    verifyCount++
+                    assert.deepEqual(args, { id: 'up-verify-mismatch' })
+                    return {
+                        ok: false,
+                        error: { code: 'transfer_failed', reason: 'verify_mismatch', retryable: false },
+                    }
+                }
+                if (channel === 'coport-serial-fs:finish') {
+                    finishCount++
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:close') {
+                    assert.deepEqual(args, { id: 'up-verify-mismatch' })
+                    closeCount++
+                    return { ok: true, result: null }
+                }
+                throw new Error(`Unexpected channel: ${channel}`)
+            },
+        })
+
+        const upload = new MemoryUpload('bad-hash.bin', Uint8Array.from([7, 8, 9]))
+        await assert.rejects(() => backend.upload('/tmp/bad-hash.bin', upload), /verification mismatch/i)
+
+        assert.equal(verifyCount, 1)
+        assert.equal(finishCount, 0)
+        assert.equal(closeCount, 1)
+        assert.equal(upload.isCancelled(), true)
+        assert.equal(upload.isComplete(), false)
+        assert.equal(upload.getStatus(), 'Serial transfer failed: file verification mismatch')
+    })
+
+    it('keeps upload committed without abort close when transfer.cancel() fires after verify during finish IPC and finish resolves', async () => {
+        let verifyCount = 0
         let closeCount = 0
         let finishCount = 0
         const backend = new SerialFileBackend({
@@ -693,8 +846,15 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
                 if (channel === 'coport-serial-fs:write') {
                     return { ok: true, result: null }
                 }
+                if (channel === 'coport-serial-fs:verify') {
+                    verifyCount++
+                    assert.deepEqual(args, { id: 'up-commit-ok' })
+                    assert.equal(finishCount, 0)
+                    return { ok: true, result: null }
+                }
                 if (channel === 'coport-serial-fs:finish') {
                     finishCount++
+                    assert.equal(verifyCount, 1)
                     assert.equal(args.id, 'up-commit-ok')
                     assert.equal(upload.isComplete(), false)
                     assert.equal(upload.isCancelled(), false)
@@ -715,6 +875,7 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
         const upload = new MemoryUpload('commit-ok.bin', Uint8Array.from([1, 2, 3, 4]))
         await backend.upload('/tmp/commit-ok.bin', upload)
 
+        assert.equal(verifyCount, 1)
         assert.equal(finishCount, 1)
         assert.equal(closeCount, 0)
         assert.equal(upload.isCancelled(), false)
@@ -728,6 +889,7 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
     })
 
     it('replays Upload cancelled status and calls close when transfer.cancel() fires during finish IPC and finish rejects', async () => {
+        let verifyCount = 0
         let closeCount = 0
         let finishCount = 0
         const backend = new SerialFileBackend({
@@ -738,6 +900,11 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
                     return { ok: true, result: { id: 'up-commit-fail' } }
                 }
                 if (channel === 'coport-serial-fs:write') {
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:verify') {
+                    verifyCount++
+                    assert.deepEqual(args, { id: 'up-commit-fail' })
                     return { ok: true, result: null }
                 }
                 if (channel === 'coport-serial-fs:finish') {
@@ -764,6 +931,7 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
         const upload = new MemoryUpload('commit-fail.bin', Uint8Array.from([5, 6, 7, 8]))
         await assert.rejects(() => backend.upload('/tmp/commit-fail.bin', upload), /verification mismatch/i)
 
+        assert.equal(verifyCount, 1)
         assert.equal(finishCount, 1)
         assert.equal(closeCount, 1)
         assert.equal(upload.isCancelled(), true)
@@ -772,6 +940,7 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
     })
 
     it('preserves finish error message when finish rejects without a cancel request during commit', async () => {
+        let verifyCount = 0
         let closeCount = 0
         const backend = new SerialFileBackend({
             generation: 'gen-commit-err',
@@ -781,6 +950,10 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
                     return { ok: true, result: { id: 'up-commit-err' } }
                 }
                 if (channel === 'coport-serial-fs:write') {
+                    return { ok: true, result: null }
+                }
+                if (channel === 'coport-serial-fs:verify') {
+                    verifyCount++
                     return { ok: true, result: null }
                 }
                 if (channel === 'coport-serial-fs:finish') {
@@ -800,6 +973,7 @@ describe('SerialFileBackend streaming download & upload contracts', () => {
         const upload = new MemoryUpload('no-space.bin', Uint8Array.from([9, 10]))
         await assert.rejects(() => backend.upload('/tmp/no-space.bin', upload), /No space left on device/)
 
+        assert.equal(verifyCount, 1)
         assert.equal(closeCount, 1)
         assert.equal(upload.isCancelled(), true)
         assert.equal(upload.isComplete(), false)
@@ -1334,6 +1508,242 @@ describe('SFTPPanelComponent real entry-point tests with SerialFileBackend', () 
 
             assert.equal(dirTransfer.isComplete(), true)
             assert.equal(dirTransfer.closed, true)
+        } finally {
+            harness.panel.ngOnDestroy()
+        }
+    })
+
+    it('panel.downloadFolder() with SerialFileBackend downloads sibling alias + real dir, stops true ancestor cycles, and traverses > 64 nested levels', async () => {
+        let nextPullId = 0
+        const deliveredPulls = new Set<string>()
+
+        const deepDepth = 70
+        const deepDirEntries = new Map<string, any[]>()
+        let deepPath = '/deep'
+        for (let level = 1; level <= deepDepth; level++) {
+            const name = `d${String(level).padStart(2, '0')}`
+            const childPath = `${deepPath}/${name}`
+            const items: any[] = [
+                {
+                    name,
+                    fullPath: childPath,
+                    isDirectory: true,
+                    isSymlink: false,
+                    mode: 0o040755,
+                    size: 4096,
+                    modified: 1700000000,
+                },
+            ]
+            deepDirEntries.set(deepPath, items)
+            deepPath = childPath
+        }
+        deepDirEntries.set(deepPath, [
+            {
+                name: 'leaf.txt',
+                fullPath: `${deepPath}/leaf.txt`,
+                isDirectory: false,
+                isSymlink: false,
+                mode: 0o100644,
+                size: 777,
+                modified: 1700000000,
+            },
+        ])
+
+        const treeEntries: Record<string, any[]> = {
+            '/': [],
+            '/root': [
+                {
+                    name: 'alias',
+                    fullPath: '/root/alias',
+                    isDirectory: false,
+                    isSymlink: true,
+                    mode: 0o120777,
+                    size: 10,
+                    modified: 1700000000,
+                },
+                {
+                    name: 'data',
+                    fullPath: '/root/data',
+                    isDirectory: true,
+                    isSymlink: false,
+                    mode: 0o040755,
+                    size: 4096,
+                    modified: 1700000000,
+                },
+                {
+                    name: 'a',
+                    fullPath: '/root/a',
+                    isDirectory: true,
+                    isSymlink: false,
+                    mode: 0o040755,
+                    size: 4096,
+                    modified: 1700000000,
+                },
+            ],
+            '/root/alias': [
+                {
+                    name: 'payload.bin',
+                    fullPath: '/root/alias/payload.bin',
+                    isDirectory: false,
+                    isSymlink: false,
+                    mode: 0o100644,
+                    size: 123,
+                    modified: 1700000000,
+                },
+            ],
+            '/root/data': [
+                {
+                    name: 'payload.bin',
+                    fullPath: '/root/data/payload.bin',
+                    isDirectory: false,
+                    isSymlink: false,
+                    mode: 0o100644,
+                    size: 123,
+                    modified: 1700000000,
+                },
+            ],
+            '/root/a': [
+                {
+                    name: 'sub',
+                    fullPath: '/root/a/sub',
+                    isDirectory: true,
+                    isSymlink: false,
+                    mode: 0o040755,
+                    size: 4096,
+                    modified: 1700000000,
+                },
+            ],
+            '/root/a/sub': [
+                {
+                    name: 'nested.txt',
+                    fullPath: '/root/a/sub/nested.txt',
+                    isDirectory: false,
+                    isSymlink: false,
+                    mode: 0o100644,
+                    size: 45,
+                    modified: 1700000000,
+                },
+                {
+                    name: 'loop',
+                    fullPath: '/root/a/sub/loop',
+                    isDirectory: false,
+                    isSymlink: true,
+                    mode: 0o120777,
+                    size: 7,
+                    modified: 1700000000,
+                },
+            ],
+        }
+
+        const harness = await createPanelHarness({
+            onMessageBox: () => ({ response: 0 }),
+            invoke: async (channel, args: any) => {
+                if (channel === 'coport-serial-fs:list') {
+                    if (deepDirEntries.has(args.path)) {
+                        return { ok: true, result: deepDirEntries.get(args.path) }
+                    }
+                    return { ok: true, result: treeEntries[args.path] ?? [] }
+                }
+                if (channel === 'coport-serial-fs:stat') {
+                    if (args.path === '/root/alias' || args.path === '/root/a/sub/loop') {
+                        return {
+                            ok: true,
+                            result: {
+                                name: args.path.split('/').pop(),
+                                fullPath: args.path,
+                                isDirectory: true,
+                                isSymlink: false,
+                                mode: 0o040755,
+                                size: 4096,
+                                modified: 1700000000,
+                            },
+                        }
+                    }
+                    throw new Error(`Unexpected stat path: ${args.path}`)
+                }
+                if (channel === 'coport-serial-fs:realpath') {
+                    if (args.path === '/root/alias') {
+                        return { ok: true, result: '/root/data' }
+                    }
+                    if (args.path === '/root/a/sub/loop') {
+                        return { ok: true, result: '/root/a' }
+                    }
+                    return { ok: true, result: args.path }
+                }
+                if (channel === 'coport-serial-fs:pull') {
+                    return { ok: true, result: { id: `dl-tree-${++nextPullId}`, size: args.size } }
+                }
+                if (channel === 'coport-serial-fs:read') {
+                    if (!deliveredPulls.has(args.id)) {
+                        deliveredPulls.add(args.id)
+                        return { ok: true, result: Uint8Array.from([1]) }
+                    }
+                    return { ok: true, result: new Uint8Array(0) }
+                }
+                if (channel === 'coport-serial-fs:close') {
+                    return { ok: true, result: null }
+                }
+                throw new Error(`Unexpected channel: ${channel}`)
+            },
+        })
+
+        try {
+            // Case 1: sibling alias -> /root/data before real /root/data, plus true ancestor cycle a/sub/loop -> /root/a.
+            harness.resetCounters()
+            await harness.panel.downloadFolder({
+                name: 'root',
+                fullPath: '/root',
+                isDirectory: true,
+                isSymlink: false,
+                mode: 0o040755,
+                size: 4096,
+                modified: new Date(1700000000 * 1000),
+            })
+
+            assert.equal(harness.directoryDownloads.length, 1)
+            const rootTransfer = harness.directoryDownloads[0]
+            assert.equal(rootTransfer.getTotalSize(), 123 + 123 + 45)
+            assert.deepEqual(rootTransfer.createdDirectories, ['alias', 'data', 'a', 'a/sub'])
+            assert.deepEqual(
+                rootTransfer.createdFiles.map(f => ({ relativePath: f.relativePath, size: f.size })),
+                [
+                    { relativePath: 'alias/payload.bin', size: 123 },
+                    { relativePath: 'data/payload.bin', size: 123 },
+                    { relativePath: 'a/sub/nested.txt', size: 45 },
+                ],
+            )
+            assert.deepEqual(
+                harness.ipcCalls.filter(call => call.channel === 'coport-serial-fs:pull').map(call => call.args.path),
+                ['/root/alias/payload.bin', '/root/data/payload.bin', '/root/a/sub/nested.txt'],
+            )
+            assert.equal(harness.notificationErrors.length, 0)
+            assert.equal(rootTransfer.isComplete(), true)
+
+            // Case 2: 70-level acyclic directory reaches depth 70 without truncation or realpath calls.
+            harness.resetCounters()
+            await harness.panel.downloadFolder({
+                name: 'deep',
+                fullPath: '/deep',
+                isDirectory: true,
+                isSymlink: false,
+                mode: 0o040755,
+                size: 4096,
+                modified: new Date(1700000000 * 1000),
+            })
+
+            assert.equal(harness.directoryDownloads.length, 1)
+            const deepTransfer = harness.directoryDownloads[0]
+            const expectedRelativeDir = Array.from({ length: deepDepth }, (_, i) => `d${String(i + 1).padStart(2, '0')}`).join('/')
+            assert.equal(deepTransfer.getTotalSize(), 777)
+            assert.equal(deepTransfer.createdDirectories.length, deepDepth)
+            assert.equal(deepTransfer.createdDirectories[deepDepth - 1], expectedRelativeDir)
+            assert.deepEqual(
+                deepTransfer.createdFiles.map(f => ({ relativePath: f.relativePath, size: f.size })),
+                [{ relativePath: `${expectedRelativeDir}/leaf.txt`, size: 777 }],
+            )
+            assert.equal(harness.ipcCalls.filter(call => call.channel === 'coport-serial-fs:realpath').length, 0)
+            assert.equal(harness.notificationErrors.length, 0)
+            assert.equal(deepTransfer.isComplete(), true)
         } finally {
             harness.panel.ngOnDestroy()
         }

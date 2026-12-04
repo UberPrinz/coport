@@ -2021,4 +2021,187 @@ describe('SFTPPanelComponent folder download symlinks and SSH/ADB compatibility'
             panel.ngOnDestroy()
         }
     })
+
+    it('tracks per-branch ancestors so sibling symlink + real directory both download, stops true ancestor cycles, and traverses > 64 nested levels', async () => {
+        class StubFileDownload extends FileDownload {
+            name: string
+            expectedSize: number
+            closed = false
+            constructor (name: string, size: number) {
+                super()
+                this.name = name
+                this.expectedSize = size
+            }
+            getName (): string { return this.name }
+            getSize (): number { return this.expectedSize }
+            async write (buf: Uint8Array): Promise<void> { this.increaseProgress(buf.length) }
+            close (): void { this.closed = true }
+        }
+        class StubDirDownload extends DirectoryDownload {
+            name: string
+            closed = false
+            createdDirs: string[] = []
+            createdFiles: { relativePath: string, mode: number | undefined, size: number }[] = []
+            constructor (name: string) {
+                super()
+                this.name = name
+            }
+            getName (): string { return this.name }
+            getSize (): number { return this.getTotalSize() }
+            async createDirectory (relativePath: string): Promise<void> { this.createdDirs.push(relativePath) }
+            async createFile (relativePath: string, mode: number | undefined, size: number): Promise<FileDownload> {
+                this.createdFiles.push({ relativePath, mode, size })
+                return new StubFileDownload(relativePath, size)
+            }
+            close (): void { this.closed = true }
+        }
+
+        const now = new Date(1700000000 * 1000)
+        const downloadedPaths: string[] = []
+        const notificationErrors: string[] = []
+        const dirTransfers: StubDirDownload[] = []
+
+        const deepDepth = 70
+        const entriesByDir: Record<string, any[]> = {
+            '/': [],
+            '/root': [
+                // Symlink alias -> /root/data is enumerated BEFORE real directory /root/data.
+                { name: 'alias', fullPath: '/root/alias', isDirectory: false, isSymlink: true, mode: 0o120777, size: 10, modified: now },
+                { name: 'data', fullPath: '/root/data', isDirectory: true, isSymlink: false, mode: 0o040755, size: 4096, modified: now },
+                { name: 'a', fullPath: '/root/a', isDirectory: true, isSymlink: false, mode: 0o040755, size: 4096, modified: now },
+            ],
+            '/root/alias': [
+                { name: 'item.txt', fullPath: '/root/alias/item.txt', isDirectory: false, isSymlink: false, mode: 0o100644, size: 100, modified: now },
+            ],
+            '/root/data': [
+                { name: 'item.txt', fullPath: '/root/data/item.txt', isDirectory: false, isSymlink: false, mode: 0o100644, size: 100, modified: now },
+            ],
+            '/root/a': [
+                { name: 'sub', fullPath: '/root/a/sub', isDirectory: true, isSymlink: false, mode: 0o040755, size: 4096, modified: now },
+            ],
+            '/root/a/sub': [
+                { name: 'inner.txt', fullPath: '/root/a/sub/inner.txt', isDirectory: false, isSymlink: false, mode: 0o100644, size: 55, modified: now },
+                { name: 'loop', fullPath: '/root/a/sub/loop', isDirectory: false, isSymlink: true, mode: 0o120777, size: 7, modified: now },
+            ],
+        }
+        let deepPath = '/deep'
+        for (let level = 1; level <= deepDepth; level++) {
+            const name = `d${String(level).padStart(2, '0')}`
+            const childPath = `${deepPath}/${name}`
+            entriesByDir[deepPath] = [
+                { name, fullPath: childPath, isDirectory: true, isSymlink: false, mode: 0o040755, size: 4096, modified: now },
+            ]
+            deepPath = childPath
+        }
+        entriesByDir[deepPath] = [
+            { name: 'deep-leaf.txt', fullPath: `${deepPath}/deep-leaf.txt`, isDirectory: false, isSymlink: false, mode: 0o100644, size: 777, modified: now },
+        ]
+
+        const linkTargets: Record<string, string> = {
+            '/root/alias': '/root/data',
+            '/root/a/sub/loop': '/root/a',
+        }
+
+        const sshLikeBackend = {
+            atomicDownloads: true,
+            preserveExistingMode: true,
+            readdir: async (dirPath: string) => entriesByDir[dirPath] ?? [],
+            stat: async (targetPath: string) => {
+                if (targetPath in linkTargets) {
+                    return { name: targetPath.split('/').pop(), fullPath: targetPath, isDirectory: true, isSymlink: false, mode: 0o040755, size: 4096, modified: now }
+                }
+                throw new Error(`Unexpected stat: ${targetPath}`)
+            },
+            readlink: async (targetPath: string) => {
+                if (targetPath in linkTargets) {
+                    return linkTargets[targetPath]
+                }
+                throw Object.assign(new Error('not a symlink'), { code: 'EINVAL' })
+            },
+            mkdir: async () => undefined,
+            rmdir: async () => undefined,
+            unlink: async () => undefined,
+            upload: async () => undefined,
+            download: async (itemPath: string, transfer: FileDownload) => {
+                downloadedPaths.push(itemPath)
+                await transfer.write(Uint8Array.from([1]))
+                await transfer.completeDownload()
+            },
+        }
+
+        const panel = new SFTPPanelComponent(
+            { hasOpenModals: () => false } as any,
+            { error: (msg: string) => notificationErrors.push(msg), notice: () => undefined } as any,
+            {
+                startDownloadDirectory: async (name: string) => {
+                    const transfer = new StubDirDownload(name)
+                    dirTransfers.push(transfer)
+                    return transfer
+                },
+            } as any,
+            { nativeElement: { focus: () => undefined, contains: () => false, querySelector: () => null } } as any,
+            { detectChanges: () => undefined, markForCheck: () => undefined } as any,
+            [],
+        )
+        panel.session = { openSFTP: async () => sshLikeBackend }
+        await panel.ngOnInit()
+
+        try {
+            // Case 1: sibling symlink alias -> /root/data before real /root/data, plus ancestor cycle a/sub/loop -> /root/a.
+            await panel.downloadFolder({
+                name: 'root',
+                fullPath: '/root',
+                isDirectory: true,
+                isSymlink: false,
+                mode: 0o040755,
+                size: 4096,
+                modified: now,
+            })
+
+            const rootTransfer = dirTransfers[0]
+            assert.ok(rootTransfer)
+            assert.equal(rootTransfer.getTotalSize(), 100 + 100 + 55)
+            assert.deepEqual(rootTransfer.createdDirs, ['alias', 'data', 'a', 'a/sub'])
+            assert.deepEqual(rootTransfer.createdFiles, [
+                { relativePath: 'alias/item.txt', mode: 0o100644, size: 100 },
+                { relativePath: 'data/item.txt', mode: 0o100644, size: 100 },
+                { relativePath: 'a/sub/inner.txt', mode: 0o100644, size: 55 },
+            ])
+            assert.deepEqual(downloadedPaths, [
+                '/root/alias/item.txt',
+                '/root/data/item.txt',
+                '/root/a/sub/inner.txt',
+            ])
+            assert.equal(rootTransfer.isComplete(), true)
+            assert.equal(rootTransfer.closed, true)
+
+            // Case 2: 70-level acyclic nested directory reaches depth 70 for both size calculation and download.
+            downloadedPaths.length = 0
+            await panel.downloadFolder({
+                name: 'deep',
+                fullPath: '/deep',
+                isDirectory: true,
+                isSymlink: false,
+                mode: 0o040755,
+                size: 4096,
+                modified: now,
+            })
+
+            const deepTransfer = dirTransfers[1]
+            assert.ok(deepTransfer)
+            const expectedRelativeDir = Array.from({ length: deepDepth }, (_, i) => `d${String(i + 1).padStart(2, '0')}`).join('/')
+            assert.equal(deepTransfer.getTotalSize(), 777)
+            assert.equal(deepTransfer.createdDirs.length, deepDepth)
+            assert.equal(deepTransfer.createdDirs[deepDepth - 1], expectedRelativeDir)
+            assert.deepEqual(deepTransfer.createdFiles, [
+                { relativePath: `${expectedRelativeDir}/deep-leaf.txt`, mode: 0o100644, size: 777 },
+            ])
+            assert.deepEqual(downloadedPaths, [`/deep/${expectedRelativeDir}/deep-leaf.txt`])
+            assert.deepEqual(notificationErrors, [])
+            assert.equal(deepTransfer.isComplete(), true)
+            assert.equal(deepTransfer.closed, true)
+        } finally {
+            panel.ngOnDestroy()
+        }
+    })
 })

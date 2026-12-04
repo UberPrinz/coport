@@ -432,6 +432,10 @@ export class SerialFileBackend implements FileBackend {
                     break
                 }
                 if (!data.length) {
+                    await this.handleRequest('verify', { id })
+                    if (transfer.isCancelled()) {
+                        throw new Error('Upload cancelled')
+                    }
                     stopMonitor()
                     optionalTransfer.setCommitting?.(true)
                     await this.handleRequest('finish', { id })

@@ -80,16 +80,19 @@ interface VisibleFileRow {
 }
 
 interface FolderTraversalState {
-    visitedDirs: Set<string>
-    canonicalizedDirs: Set<string>
+    resolvedPaths: Map<string, string | null>
     totalSize: number
+}
+
+interface FolderBranchContext {
+    ancestors: Set<string>
+    physicalDir: string
 }
 
 const VIRTUAL_ROW_HEIGHT = 36
 const VIRTUAL_THRESHOLD = 80
 const VIRTUAL_OVERSCAN = 10
 const VIRTUAL_MIN_WINDOW = 36
-const MAX_FOLDER_RECURSION_DEPTH = 64
 const MAX_SYMLINK_FOLLOW_DEPTH = 16
 
 @Component({
@@ -1196,27 +1199,57 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         folder: SFTPFile,
         backend: FileBackend,
         epoch: number,
-    ): Promise<{ state: FolderTraversalState, physicalDir: string }> {
+    ): Promise<{ state: FolderTraversalState, branch: FolderBranchContext }> {
         const normalizedRoot = normalizeFilePanelPath(folder.fullPath, false)
-        const visitedDirs = new Set<string>([normalizedRoot])
-        const canonicalizedDirs = new Set<string>()
+        const ancestors = new Set<string>([normalizedRoot])
+        const resolvedPaths = new Map<string, string | null>()
         let physicalDir = normalizedRoot
         if (folder.isSymlink) {
             const resolved = await this.resolveSymlinkDirectoryPath(folder.fullPath, backend, epoch)
             if (resolved) {
-                visitedDirs.add(resolved)
-                canonicalizedDirs.add(resolved)
+                ancestors.add(resolved)
+                resolvedPaths.set(normalizedRoot, resolved)
+                resolvedPaths.set(resolved, resolved)
                 physicalDir = resolved
             }
         }
         return {
             state: {
-                visitedDirs,
-                canonicalizedDirs,
+                resolvedPaths,
                 totalSize: 0,
             },
-            physicalDir,
+            branch: {
+                ancestors,
+                physicalDir,
+            },
         }
+    }
+
+    private async resolveCanonicalAncestorPath (
+        ancestor: string,
+        backend: FileBackend,
+        epoch: number,
+        state: FolderTraversalState,
+    ): Promise<string | null> {
+        const cached = state.resolvedPaths.get(ancestor)
+        if (cached !== undefined) {
+            return cached
+        }
+        let resolvedAncestor: string | null = null
+        try {
+            const resolved = await backend.resolvePath!(ancestor)
+            if (!this.isSessionActive(epoch, backend)) {
+                return null
+            }
+            resolvedAncestor = resolved ? normalizeFilePanelPath(resolved, false) : null
+        } catch {
+            resolvedAncestor = null
+        }
+        state.resolvedPaths.set(ancestor, resolvedAncestor)
+        if (resolvedAncestor) {
+            state.resolvedPaths.set(resolvedAncestor, resolvedAncestor)
+        }
+        return resolvedAncestor
     }
 
     private async tryEnterFolderDirectory (
@@ -1224,60 +1257,52 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         backend: FileBackend,
         epoch: number,
         state: FolderTraversalState,
-        physicalParentDir: string,
-        depth: number,
-    ): Promise<string | null> {
-        if (depth >= MAX_FOLDER_RECURSION_DEPTH || !this.isSessionActive(epoch, backend)) {
+        branch: FolderBranchContext,
+    ): Promise<FolderBranchContext | null> {
+        if (!this.isSessionActive(epoch, backend)) {
             return null
         }
         const normalizedPath = normalizeFilePanelPath(item.fullPath, false)
-        if (state.visitedDirs.has(normalizedPath)) {
+        if (branch.ancestors.has(normalizedPath)) {
             return null
         }
-        if (item.isSymlink) {
-            if (backend.resolvePath && backend.normalizePath) {
-                for (const visited of [...state.visitedDirs]) {
-                    if (state.canonicalizedDirs.has(visited)) {
-                        continue
-                    }
-                    state.canonicalizedDirs.add(visited)
-                    try {
-                        const resolvedVisited = await backend.resolvePath(visited)
-                        if (!this.isSessionActive(epoch, backend)) {
-                            return null
-                        }
-                        if (resolvedVisited) {
-                            const normalizedVisited = normalizeFilePanelPath(resolvedVisited, false)
-                            state.visitedDirs.add(normalizedVisited)
-                            state.canonicalizedDirs.add(normalizedVisited)
-                        }
-                    } catch {
-                        // Keep existing normalized path if realpath is unavailable.
-                    }
+        if (!item.isSymlink) {
+            const physicalPath = normalizeFilePanelPath(path.join(branch.physicalDir, item.name), false)
+            if (branch.ancestors.has(physicalPath)) {
+                return null
+            }
+            const nextAncestors = new Set(branch.ancestors)
+            nextAncestors.add(normalizedPath)
+            nextAncestors.add(physicalPath)
+            return { ancestors: nextAncestors, physicalDir: physicalPath }
+        }
+        const nextAncestors = new Set(branch.ancestors)
+        if (backend.resolvePath && backend.normalizePath) {
+            for (const ancestor of branch.ancestors) {
+                const resolvedAncestor = await this.resolveCanonicalAncestorPath(ancestor, backend, epoch, state)
+                if (!this.isSessionActive(epoch, backend)) {
+                    return null
+                }
+                if (resolvedAncestor) {
+                    nextAncestors.add(resolvedAncestor)
                 }
             }
-            const resolvedTarget = await this.resolveSymlinkDirectoryPath(item.fullPath, backend, epoch, physicalParentDir)
-            if (!this.isSessionActive(epoch, backend)) {
-                return null
-            }
-            if (resolvedTarget && state.visitedDirs.has(resolvedTarget)) {
-                return null
-            }
-            state.visitedDirs.add(normalizedPath)
-            if (resolvedTarget) {
-                state.visitedDirs.add(resolvedTarget)
-                state.canonicalizedDirs.add(resolvedTarget)
-                return resolvedTarget
-            }
-            return normalizedPath
         }
-        const physicalPath = normalizeFilePanelPath(path.join(physicalParentDir, item.name), false)
-        if (state.visitedDirs.has(physicalPath)) {
+        const resolvedTarget = await this.resolveSymlinkDirectoryPath(item.fullPath, backend, epoch, branch.physicalDir)
+        if (!this.isSessionActive(epoch, backend)) {
             return null
         }
-        state.visitedDirs.add(normalizedPath)
-        state.visitedDirs.add(physicalPath)
-        return physicalPath
+        if (nextAncestors.has(normalizedPath) || (resolvedTarget && nextAncestors.has(resolvedTarget))) {
+            return null
+        }
+        nextAncestors.add(normalizedPath)
+        if (resolvedTarget) {
+            nextAncestors.add(resolvedTarget)
+            state.resolvedPaths.set(normalizedPath, resolvedTarget)
+            state.resolvedPaths.set(resolvedTarget, resolvedTarget)
+            return { ancestors: nextAncestors, physicalDir: resolvedTarget }
+        }
+        return { ancestors: nextAncestors, physicalDir: normalizedPath }
     }
 
     private async calculateFolderSizeAndUpdate (
@@ -1286,18 +1311,17 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         backend: FileBackend,
         epoch: number,
         state?: FolderTraversalState,
-        physicalDir?: string,
-        depth = 0,
+        branch?: FolderBranchContext,
     ): Promise<number> {
         if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
             return state?.totalSize ?? 0
         }
         let traversal = state
-        let currentPhysicalDir = physicalDir
-        if (!traversal || !currentPhysicalDir) {
+        let currentBranch = branch
+        if (!traversal || !currentBranch) {
             const initialized = await this.initFolderTraversalState(folder, backend, epoch)
             traversal = initialized.state
-            currentPhysicalDir = initialized.physicalDir
+            currentBranch = initialized.branch
         }
         if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
             return traversal.totalSize
@@ -1320,18 +1344,17 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
                 continue
             }
             if (target.isDirectory) {
-                const nextPhysicalDir = await this.tryEnterFolderDirectory(
+                const nextBranch = await this.tryEnterFolderDirectory(
                     item,
                     backend,
                     epoch,
                     traversal,
-                    currentPhysicalDir,
-                    depth,
+                    currentBranch,
                 )
-                if (!nextPhysicalDir) {
+                if (!nextBranch) {
                     continue
                 }
-                await this.calculateFolderSizeAndUpdate(item, transfer, backend, epoch, traversal, nextPhysicalDir, depth + 1)
+                await this.calculateFolderSizeAndUpdate(item, transfer, backend, epoch, traversal, nextBranch)
             } else {
                 traversal.totalSize += target.size
                 transfer.setTotalSize(traversal.totalSize)
@@ -1347,18 +1370,17 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         backend: FileBackend,
         epoch: number,
         state?: FolderTraversalState,
-        physicalDir?: string,
-        depth = 0,
+        branch?: FolderBranchContext,
     ): Promise<void> {
         if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
             throw new Error('Download cancelled')
         }
         let traversal = state
-        let currentPhysicalDir = physicalDir
-        if (!traversal || !currentPhysicalDir) {
+        let currentBranch = branch
+        if (!traversal || !currentBranch) {
             const initialized = await this.initFolderTraversalState(folder, backend, epoch)
             traversal = initialized.state
-            currentPhysicalDir = initialized.physicalDir
+            currentBranch = initialized.branch
         }
         if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
             throw new Error('Download cancelled')
@@ -1387,15 +1409,14 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             }
 
             if (target.isDirectory) {
-                const nextPhysicalDir = await this.tryEnterFolderDirectory(
+                const nextBranch = await this.tryEnterFolderDirectory(
                     item,
                     backend,
                     epoch,
                     traversal,
-                    currentPhysicalDir,
-                    depth,
+                    currentBranch,
                 )
-                if (!nextPhysicalDir) {
+                if (!nextBranch) {
                     if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
                         throw new Error('Download cancelled')
                     }
@@ -1408,7 +1429,7 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
                 if (transfer.isCancelled() || !this.isSessionActive(epoch, backend)) {
                     throw new Error('Download cancelled')
                 }
-                await this.downloadFolderRecursive(item, transfer, itemRelativePath, backend, epoch, traversal, nextPhysicalDir, depth + 1)
+                await this.downloadFolderRecursive(item, transfer, itemRelativePath, backend, epoch, traversal, nextBranch)
             } else {
                 if (backend.confirmLargeTransfer) {
                     const confirmed = await backend.confirmLargeTransfer('download', itemRelativePath, target.size)
