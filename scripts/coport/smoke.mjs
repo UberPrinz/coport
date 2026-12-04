@@ -3,7 +3,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -51,7 +51,6 @@ const environment = { ...process.env }
 delete environment.ELECTRON_RUN_AS_NODE
 delete environment.TABBY_DEV
 environment.TABBY_PLUGINS = ''
-if (serialUx) environment.COPORT_FIXTURE_SPEED = '921600'
 environment.COPORT_TEST_ADB = join(run, 'no-adb')
 const preferences = {
     enableWelcomeTab: false,
@@ -75,6 +74,7 @@ const preferences = {
             type: 'serial', id: 'serial:isolated-nonstandard', name: nonStandardProfile, behaviorOnSessionEnd: 'keep',
             options: { port: device, baudrate: 961200 },
         }, ...(serialUx ? [
+            { type: 'serial', id: 'serial:legacy', name: 'Isolated legacy path', options: { port: '/dev/tty.coport-' + basename(run), baudrate: 115200 } },
             { type: 'serial', id: 'serial:hotplug', name: 'Isolated hotplug', options: { port: join(run, 'hotplug'), baudrate: 115200 } },
             { type: 'serial', id: 'serial:standard-conflict', name: 'Isolated standard conflict', options: { port: device, baudrate: 230400 } },
             { type: 'serial', id: 'serial:conflict', name: 'Isolated conflict', options: { port: device, baudrate: 921600 } },

@@ -87,6 +87,7 @@ def main():
     args = parser.parse_args()
     master, slave = pty.openpty()
     second_master, second_slave = pty.openpty()
+    attach_master = attach_slave = None
     try:
         if args.serial_ux or args.lifecycle or args.hex_monitor or args.geometry or args.split_attach:
             device = os.ttyname(slave)
@@ -119,6 +120,14 @@ def main():
                             kind = event["case"]
                             if kind == "ux-no-input":
                                 assert wire(master, .1) == b""
+                            elif kind == "ux-attach-device":
+                                attach_master, attach_slave = pty.openpty()
+                                (run_dir / "hotplug").symlink_to(os.ttyname(attach_slave))
+                            elif kind == "ux-attach-loss":
+                                (run_dir / "hotplug").unlink()
+                                os.close(attach_master)
+                                os.close(attach_slave)
+                                attach_master = attach_slave = None
                             elif kind == "ux-lock":
                                 slave = os.open(device, os.O_RDWR | os.O_NOCTTY)
                                 fcntl.flock(slave, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -212,7 +221,7 @@ def main():
                 os.write(second_master, b"OLD-OUTPUT\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07")
             run(args.electron, root, device, alias, os.ttyname(second_slave), second_master, scenario)
     finally:
-        for fd in (master, slave, second_master, second_slave):
+        for fd in (master, slave, second_master, second_slave, attach_master, attach_slave):
             if fd is not None:
                 os.close(fd)
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile, symlink, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { checkReviewCases, checkSelectorKeys } from './serial_ux_review.mjs'
 import { devtools, evaluate, waitFor } from './renderer.mjs'
 
 export async function exerciseSerialUx ({ target, run, device, second, openProfile, connectMcp, countFds, quit }) {
@@ -32,7 +33,7 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
     const key = async (key, code, modifiers = 0, text) => {
         for (const type of ['keyDown', 'keyUp']) {
             await devtools(target, 'Input.dispatchKeyEvent', { type, key, code, modifiers,
-                windowsVirtualKeyCode: key === 'Enter' ? 13 : key === 'Escape' ? 27 : key.toUpperCase().charCodeAt(0),
+                windowsVirtualKeyCode: ({ Enter: 13, Escape: 27, Tab: 9, F5: 116, ArrowDown: 40 })[key] ?? key.toUpperCase().charCodeAt(0),
                 ...(type === 'keyDown' && text ? { text } : {}) })
         }
     }
@@ -68,9 +69,19 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
         window.scans = 0
         const ipc = require('electron').ipcRenderer, invoke = ipc.invoke.bind(ipc)
         ipc.invoke = async (channel, ...args) => {
-            const probe = { start: performance.now() }
+            const probe = { start: performance.now(), config: args[0]?.config }
             if (channel === 'coport-serial:ensure') probes.push(probe)
+            if (channel === 'coport-serial:list-ports' && window.failNextScan) {
+                window.failNextScan = false
+                return { ok: false, error: { code: 'timeout', message: 'fixture scan timeout', retryable: true } }
+            }
+            if (channel === 'coport-serial:attach' && window.gateNextAttach) {
+                window.gateNextAttach = false
+                window.heldGeneration = args[0].generation
+                await new Promise(resolve => { window.releaseHeldAttach = resolve })
+            }
             const reply = await invoke(channel, ...args)
+            if (channel === 'coport-serial:update-baudrate') window.lastRateUpdate = { ...args[0], reply }
             Object.assign(probe, { end: performance.now(), error: reply.error?.code, result: reply.result })
             if (channel === 'coport-serial:list-ports' && reply.ok) {
                 scans++
@@ -95,9 +106,9 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
         return true
     })()`)
     const dialog = '.selector-header input'
-    const select = async text => {
+    const select = async (text, last = false) => {
         const predicate = `item.querySelector('.title').textContent.trim() === ${JSON.stringify(text)}`
-        const option = `[...document.querySelectorAll('.modal-body .list-group-item')].find(item => ${predicate})`
+        const option = `[...document.querySelectorAll('.modal-body .list-group-item')].${last ? 'findLast' : 'find'}(item => ${predicate})`
         await wait(`!!(${option})`)
         await ui(`(() => {
             const selected = ${option}
@@ -130,15 +141,15 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
         await select(port)
         await wait(`document.querySelector('.serial-port-btn')?.title === ${JSON.stringify(port)} && ${connected}`)
     }
-    const toolbar = async (expected, baud) => {
+    const toolbar = async (expected, baud, windowWidth = 360) => {
         await ui(`(() => {
             const w = require('@electron/remote').getCurrentWindow()
             w.setMinimumSize(360, 400)
-            w.setContentSize(360, 700)
+            w.setContentSize(${windowWidth}, 700)
         })()`)
-        await wait("document.querySelector('terminal-toolbar').getBoundingClientRect().width === 360")
-        await ui("document.querySelector('terminal-toolbar').dispatchEvent(new MouseEvent('mouseenter'))")
-        await wait("document.querySelector('terminal-toolbar').getBoundingClientRect().top >= 0")
+        await wait("document.querySelector('serial-tab terminal-toolbar').getBoundingClientRect().width === 360")
+        await ui("document.querySelector('serial-tab terminal-toolbar').dispatchEvent(new MouseEvent('mouseenter'))")
+        await wait("document.querySelector('serial-tab terminal-toolbar').getBoundingClientRect().top >= 0")
         const box = await ui(`(() => {
             const bar = document.querySelector('serial-tab terminal-toolbar')
             const rect = bar.getBoundingClientRect()
@@ -162,6 +173,21 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
         await wait(`document.querySelector('.serial-baud-btn strong')?.textContent.trim() === '${baud}'`)
     }
 
+    const speedProbe = async rate => {
+        const probe = resolve('scripts/coport/sim/pty-speed.cjs')
+        await ui(`(() => {
+            const remote = require('@electron/remote')
+            const load = remote.process.getBuiltinModule('module').createRequire(remote.app.getAppPath() + '/package.json')
+            window.restoreSpeed = load(${JSON.stringify(probe)})(remote.app.getAppPath(), ${JSON.stringify(device)}, ${rate})
+        })()`)
+    }
+    const ping = async marker => {
+        await ui("document.querySelector('serial-tab textarea').focus()")
+        await devtools(target, 'Input.insertText', { text: marker })
+        await event('ux-' + marker, { marker })
+        await wait(`Array.from({length: uxTerm.buffer.active.length}, (_, i) =>
+            uxTerm.buffer.active.getLine(i).translateToString(true)).some(line => line.includes('${marker}'))`)
+    }
     await open('Isolated hotplug')
     await cadence('device_not_found', 500, 150, 5)
     const preKey = await ui('probes.length')
@@ -184,13 +210,6 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
     const online = performance.now()
     await symlink(device, alias)
     await wait(connected, 1500)
-    const ping = async marker => {
-        await ui("document.querySelector('serial-tab textarea').focus()")
-        await devtools(target, 'Input.insertText', { text: marker })
-        await event('ux-' + marker, { marker })
-        await wait(`Array.from({length: uxTerm.buffer.active.length}, (_, i) =>
-            uxTerm.buffer.active.getLine(i).translateToString(true)).some(line => line.includes('${marker}'))`)
-    }
     await ping('online')
     recovered('online', online)
     await prefs(57600)
@@ -233,6 +252,10 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
     assert.equal(await ui("document.querySelector('.serial-baud-btn strong').textContent.trim()"), '19200')
     await closeTab()
 
+    const review = { target, run, device, second, alias, ui, wait, key, action, toolbar, switchPort, open, closeTab,
+        connectMcp, select, connected, list, recent, event, ping, speedProbe, refresh }
+    await checkReviewCases(review)
+
     await event('ux-lock')
     await ui('probes.length = 0')
     await open('Isolated serial profile')
@@ -262,9 +285,23 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
         assert.equal(background.uiAttached, false)
         assert.equal(background.mcpRefs, 1)
         await key('k', 'KeyK', 1)
+        await refresh()
+        const highlighted = "document.querySelector('.modal .active .title').textContent.trim()"
+        const selectedBeforeFailure = await ui(highlighted)
+        const beforeFailure = await ui("document.querySelector('.modal-body .list-group').innerText")
+        assert.ok(beforeFailure.includes(second) && beforeFailure.includes('后台运行中'))
+        await ui('window.failNextScan = true')
+        await key('F5', 'F5')
+        await wait("document.querySelector('.selector-refresh-error')?.innerText.includes('fixture scan timeout')")
+        assert.equal(await ui("document.querySelector('.modal-body .list-group').innerText"), beforeFailure)
+        assert.equal(await ui(highlighted), selectedBeforeFailure)
         await refresh(device)
+        assert.equal(await ui("!!document.querySelector('.selector-refresh-error')"), false)
+        console.log(JSON.stringify({ case: 'refresh-error-recovered', backgroundRetained: true }))
         assert.match(await ui("document.querySelector('.modal-body .list-group-item').textContent"), /后台运行中/)
+        await ui("document.querySelector('.selector-header input').focus()")
         await key('Escape', 'Escape')
+        await wait("!document.querySelector('.modal')")
         const observer = await connectMcp()
         try {
             const joined = await observer.callTool({ name: 'open_serial', arguments: { path: device } })
@@ -279,6 +316,7 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
         await client.close()
     }
     await waitFor(() => countFds() === 0)
+    await checkSelectorKeys(review)
     // Darwin PTYs reject IOSSIOSPEED. Exercise replacement once with the shipped
     // native open, then use the existing ioctl-argument probe for the 921600 case.
     for (const rate of [230400, 921600]) {
@@ -291,12 +329,7 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
             assert.match(bar, /115200/)
             assert.match(bar, /AI\/MCP 绑定 1/)
             if (rate === 921600) {
-                const probe = resolve('scripts/coport/sim/pty-speed.cjs')
-                await ui(`(() => {
-                    const remote = require('@electron/remote')
-                    const load = remote.process.getBuiltinModule('module').createRequire(remote.app.getAppPath() + '/package.json')
-                    window.restoreOpen = load(${JSON.stringify(probe)})(remote.app.getAppPath(), ${JSON.stringify(device)}, ${rate})
-                })()`)
+                await speedProbe(rate)
             }
             const replaced = action('conflict-replace').then(() => wait(connected))
             let finished = false
@@ -320,7 +353,7 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
             console.log(JSON.stringify({ case: 'conflict-replaced', rate, old: id, generation: active.generation,
                 openedFds: 1, speedIoctlProbe: rate === 921600 }))
         } finally {
-            if (rate === 921600) await ui('window.restoreOpen?.()')
+            if (rate === 921600) await ui('window.restoreSpeed?.()')
             await replacer.close()
         }
     }
@@ -330,6 +363,13 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
     await select(alias)
     await select('115200')
     await wait(connected)
+    const beforeDisconnect = (await list())[0].generation
+    await ui(`[...document.querySelectorAll('serial-tab button')].find(b => b.textContent.trim() === 'Disconnect').click()`)
+    await wait("!!document.querySelector('[data-serial-action=connect]')")
+    await ui("document.querySelector('serial-tab textarea').focus()")
+    await key('Enter', 'Enter', 0, '\r')
+    await wait(connected)
+    assert.notEqual((await list())[0].generation, beforeDisconnect)
     await ping('scrollback')
     const resets = await ui('window.serialResets')
     await unlink(alias)
