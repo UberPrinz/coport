@@ -103,3 +103,59 @@ export BUNDLE="$PWD/dist/coport-serial-ux/mac-arm64/Coport.app"
 | S7 | 360 px 窗口下在 Connected / Waiting / Disconnected 三态逐个检查端口、速率及相应动作按钮边界和可用宽度。各态均实际切口、改速。Alt-K 唤起专用列表并显示后台会话。共 11 次原地刷新耗时 4–84 ms，保留搜索词和原输入框。PTY 由测试在真实扫描结果中补入以供 UI 选择。 |
 
 全部自动化门禁通过，交回编排方发起唯一一次统一独立审查。G3 的 FTDI/CH340 实机热插拔、高波特率收发和 WindTerm 交替占用仍待验收。本阶段无推送或 MR。
+
+## R1 审查修复与复测证据
+
+分支 `feat/serial-ux-reliability`，被测提交 `f272b25418da1554d93f0efd9600fb247a1cbd01`。该提交包含主进程与状态图修复 `48aea665`、前端修复 `3da1091d` 和本批仿真断言。以下 20 组命令在该提交上顺序执行，耗时为墙钟秒数。签名包为 `dist/coport-serial-ux/mac-arm64/Coport.app`（arm64，ad-hoc，CDHash `5cb799a07bd68be8be60c915ac55f6243c451e17`）。
+
+```sh
+export ELECTRON_BIN="$PWD/dist/coport-m0/electron/Electron.app/Contents/MacOS/Electron"
+export BUNDLE="$PWD/dist/coport-serial-ux/mac-arm64/Coport.app"
+```
+
+| # | 命令 | 退出码 | 耗时（s） | 验证结果 |
+|---|---|---:|---:|---|
+| 1 | `node scripts/coport/sim/build-fixtures.mjs` | 0 | 2.1 | 构建主进程 JS、原生 PTY/速率夹具与 MCP 测试程序。 |
+| 2 | `node --test scripts/coport/sim/serial-arbitration.test.cjs scripts/coport/sim/mcp-peer-uid.test.cjs` | 0 | 1.28 | 25/25，通过物理写门控、慢扫描复用、PTY 锁、引用计数、MCP 对端身份等断言。 |
+| 3 | `node --experimental-strip-types --test tabby-serial/test/serialReconnect.test.ts scripts/coport/sim/serial-profiles.test.mjs scripts/coport/sim/local-folder-shell.test.mjs tabby-local/test/localDirectoryQuickOpen.test.ts` | 0 | 0.79 | 36/36，通过重连控制器、共享黑名单与串口配置、目录速开回归。 |
+| 4 | `yarn run test:ssh-term && yarn run test:unit` | 0 | 1.38 | SSH 等回归 47/47，单元回归 11/11。 |
+| 5 | `yarn run lint` | 0 | 16.91 | 仓库 TypeScript ESLint 通过。 |
+| 6 | `yarn run build` | 0 | 38.74 | 原生扩展、类型声明与各模块 webpack 构建成功，构建输出含既有警告。 |
+| 7 | `node scripts/prepackage-plugins.mjs` | 0 | 3.21 | 内置插件预打包成功。 |
+| 8 | `COPORT_ELECTRON_DIST="$PWD/dist/coport-m0/electron" COPORT_BUILD_OUTPUT=dist/coport-serial-ux node scripts/build-macos.mjs` | 0 | 38.11 | 使用本机缓存的 Electron 生成 arm64 Coport.app、DMG 与 ZIP。 |
+| 9 | `codesign --verify --deep --strict "$BUNDLE" && codesign --verify --strict "$BUNDLE/Contents/MacOS/coport-mcp"` | 0 | 0.19 | 应用 deep/strict 与内置 coport-mcp strict 验签均成功。 |
+| 10 | `python3 -B scripts/coport/sim/coport_serial.py "$ELECTRON_BIN" --extended` | 0 | 2.72 | UI、MCP、并发别名打开、改速与输入仲裁均通过。 |
+| 11 | `python3 -B scripts/coport/sim/coport_serial.py "$BUNDLE" --lifecycle` | 0 | 15.86 | MCP 保活、关窗后台读写、同代挂回、登录脚本仅一次和最终释放通过。 |
+| 12 | `python3 -B scripts/coport/sim/coport_serial.py "$BUNDLE" --geometry` | 0 | 11.78 | 关窗或关标签后零持有，外部进程立即独占并收发；有 MCP 时关窗保持会话与栅格。 |
+| 13 | `python3 -B scripts/coport/sim/coport_serial.py "$BUNDLE" --hex-monitor` | 0 | 9.79 | 十六进制监视显示与 MCP 原始字节一致，断开后历史可读。 |
+| 14 | `python3 -B scripts/coport/sim/coport_serial.py "$BUNDLE" --split-attach` | 0 | 14.49 | 分帧快照、实时帧、挂接超时重试、取消与掉线处理通过。 |
+| 15 | `python3 -B scripts/coport/sim/coport_serial.py "$BUNDLE" --serial-ux` | 0 | 58.3 | 上线、解锁和二次拔插恢复双向收发分别为 336、1059、564 ms。按钮刷新 4–86 ms。快捷键刷新后原第 8 项移至首项且被正确挂接。 |
+| 16 | `python3 -B scripts/coport/sim/wire_test.py "$BUNDLE"` | 0 | 12.98 | 逐工具响应、错误码、16 台设备持有、第 17 台容量错误、满额复用与仲裁通过。 |
+| 17 | `python3 -B scripts/coport/sim/coport_history.py "$BUNDLE"` | 0 | 6.58 | 输出历史、长行、清屏、长轮询与原始数据隐私断言通过。 |
+| 18 | `python3 -B scripts/coport/sim/shim_autostart.py "$BUNDLE"` | 0 | 0.58 | 无 UI 的 MCP 冷启动、socket 就绪与兼容 CLI 参数通过。 |
+| 19 | `scripts/coport/sim/serial_exec.sh "$BUNDLE"` | 0 | 55.73 | 串口命令、退出状态、并发仲裁与压力样本通过。 |
+| 20 | `node scripts/coport/check-upstream-diff.mjs` | 0 | 0.1 | Coport upstream diff passed against 54869e10 (184 registered paths)。 |
+
+离线稳态观测 61 次，跨度 30.381 s，相邻探测 502–511 ms，无重叠。关闭标签后探测计数保持不变，私有 PTY 的应用 fd 为 0。逐项原始日志、命令结果和被测 SHA 已保存在本地构建目录 `dist/coport-serial-ux/r1-validation.zip`。
+
+### R1 的 13 项修复与关闭证据
+
+| 审查项 | 本轮验证 |
+|---|---|
+| P0 暂停态遇冲突 | 方案图已明确冲突优先级。离线标签暂停后，MCP 以 57600 打开设备，请求标签仍为 115200。分别用立即重试按钮与终端 Enter 触发，均看到活动速率和可见的接回、替换按钮。 |
+| P1 #1 挂接期间拔线 | 在真实 ensure 返回 generation 后挂起 attach。关闭对应私有 PTY master，核对该代结束事件为 `device_lost`，释放挂接门控后出现 500 ms 等待。软链接上线后换代，终端与新 PTY 双向传输 `attachRecovered`。 |
+| P1 #2 主动断开后再拔线 | 点击 Disconnect，确认出现连接按钮，聚焦终端后按 Enter，取得新 generation。给旧 PTY 写入并回显 `scrollback` 后关闭 master，切换到新 PTY，自动恢复收发 `replugged`，旧滚屏仍在，RIS 清屏计数不变。 |
+| P2 #1 自定义速率 | 已连接工具栏输入 12345，回车后测试应答确认提示。回执保持 generation，configRevision 增 1，persisted 为 true，活动速率为 12345。Darwin PTY 不支持 IOSSIOSPEED，此路径在私有 PTY 的原生 ioctl 边界核对 speed_t 为 12345。 |
+| P2 #2 已保存配置与 Recent | 直接打开已保存的 115200 配置，工具栏改为 57600。关闭后从 Recent 重开为 57600，再从配置列表直接打开为显式的 115200。三次均核对活动会话。 |
+| P2 #3 旧 tty 目标 | 用真实配置入口打开本次隔离实例专属的缺失 /dev/tty.*。实际 ensure IPC 的 config.port 保留完整 tty 路径，返回 device_not_found。主进程路径选择另由 Darwin identification 单测覆盖。 |
+| P2 #4 改速时物理写互斥 | 主进程受控测试挂起原生改速，覆盖人工、MCP 和紧急写入，检查可重试 busy 与底层零写出，检查改速成功及失败后恢复。 |
+| P2 #5 仅流控冲突 | MCP 与 UI 均为 115200 8N1。逐项核对其他线路参数相同，仅 rtscts 不同；请求标签的冲突条显示 115200、8N1 与 RTS/CTS。 |
+| P2 #6 刷新失败 | 真实选择器打开后令一次 list-ports 返回超时。原列表全文、后台运行中条目和当前高亮保留，界面显示错误细节；再次刷新成功清除提示。 |
+| P2 #7 旧黑名单 | 单测直接调用设置页与选择器所用的共享生产逻辑，验证旧 devtty ID 隐藏、取消隐藏同时清除两个 ID、新操作写入规范 devcu ID。 |
+| P2 #8 键盘刷新与选中设备 | 用方向键高亮非首项，再令 MCP 持有该 PTY，使其变为后台列表首项。分别通过 ⌘R 和 F5 触发真实扫描，在 1 s 内完成，条目集合不变，高亮仍为同一设备。搜索框 Enter 后核对挂接路径、原 generation 和 UI 引用。 |
+| P2 #9 超时后扫描复用 | 主进程定向测试让首个调用超时，第二次刷新仍共享同一底层扫描。扫描计数保持 1，待底层 settle 后新调用才使计数增至 2。 |
+| P2 #10 刷新按钮键盘激活 | Tab 将焦点从搜索框移至刷新按钮。Enter 后扫描增加、弹窗仍在且串口标签数为 0；再次聚焦搜索框后 Enter 才挂接高亮设备。 |
+
+S7 的 Paused 态额外使用真实左右分屏。在串口旁通过目录打开命令建立本地终端，720 px 内容区内串口工具栏宽 360 px。端口、速率、恢复和立即重试按钮的矩形均在各自按钮组及工具栏边界内。通过该工具栏切换至 38400，再从暂停态选择第二个在线 PTY 并确认已连接。
+
+本轮全部自动化验证通过。硬件线速及 FTDI/CH340 实机收发仍属 G3；提交与签名包交由编排方进行唯一一轮 R2 增量关闭核验。
