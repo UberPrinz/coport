@@ -1,8 +1,5 @@
-import slugify from 'slugify'
-
 const wchNode = /^\/dev\/(?:cu|tty)\.wchusbserial(.+)$/
 const appleNode = /^\/dev\/(?:cu|tty)\.usbserial-(.+)$/
-const darwinSerialNode = /^\/dev\/(?:cu|tty)\.(.+)$/
 
 export const APPLE_DRIVER_WARNING = '苹果驱动，高波特率可能失真'
 
@@ -50,44 +47,6 @@ export interface FormattedSerialPort {
 
 export function canonicalSerialPort (port: string): string {
     return port.replace(/^\/dev\/tty\./, '/dev/cu.')
-}
-
-export function serialProfileIdForPort (port: string): string {
-    return `serial:port-${slugify(canonicalSerialPort(port)).replace('.', '-')}`
-}
-
-export function serialBlacklistAliases (idOrPort: string): string[] {
-    if (idOrPort.startsWith('serial:port-devcu-')) {
-        const suffix = idOrPort.slice('serial:port-devcu-'.length)
-        return [idOrPort, `serial:port-devtty-${suffix}`]
-    }
-    if (idOrPort.startsWith('serial:port-devtty-')) {
-        const suffix = idOrPort.slice('serial:port-devtty-'.length)
-        return [`serial:port-devcu-${suffix}`, idOrPort]
-    }
-    const darwinMatch = darwinSerialNode.exec(idOrPort)
-    if (darwinMatch) {
-        const cuId = `serial:port-${slugify(`/dev/cu.${darwinMatch[1]}`).replace('.', '-')}`
-        const ttyId = `serial:port-${slugify(`/dev/tty.${darwinMatch[1]}`).replace('.', '-')}`
-        return cuId === ttyId ? [cuId] : [cuId, ttyId]
-    }
-    if (idOrPort.startsWith('serial:')) {
-        return [idOrPort]
-    }
-    return [serialProfileIdForPort(idOrPort)]
-}
-
-export function isSerialIdBlacklisted (idOrPort: string, blacklist: readonly string[]): boolean {
-    if (!blacklist.length) {
-        return false
-    }
-    const aliases = serialBlacklistAliases(idOrPort)
-    return aliases.some(alias => blacklist.includes(alias))
-}
-
-export function unblacklistSerialIds (idOrPort: string, blacklist: readonly string[]): string[] {
-    const aliases = new Set(serialBlacklistAliases(idOrPort))
-    return blacklist.filter(id => !aliases.has(id))
 }
 
 export function serialPortWeight (path: string): number {

@@ -20,6 +20,7 @@ export class SelectorModalComponent<T> implements OnInit, OnDestroy {
     @Input() refreshTooltip?: string
     hasGroups = false
     refreshing = false
+    refreshError: string | null = null
     @ViewChildren('item') itemChildren: QueryList<ElementRef>
     private preventEdit: boolean
     private destroyed = false
@@ -47,6 +48,9 @@ export class SelectorModalComponent<T> implements OnInit, OnDestroy {
             event.preventDefault()
             event.stopPropagation()
             void this.refresh()
+            return
+        }
+        if (event.key === 'Enter' && (event.target as HTMLElement | null)?.closest('button')) {
             return
         }
         if (this.filteredOptions.length > 0) {
@@ -100,12 +104,14 @@ export class SelectorModalComponent<T> implements OnInit, OnDestroy {
         const previousKey = selectedOption ? this.optionIdentity(selectedOption) : null
         const loader = this.onRefresh
         this.refreshing = true
+        this.refreshError = null
         const task = (async () => {
             try {
                 const refreshed = await loader()
                 if (this.destroyed) {
                     return
                 }
+                this.refreshError = null
                 this.options = refreshed
                 this.hasGroups = this.options.some(x => x.group)
                 this.onFilterChange()
@@ -117,6 +123,10 @@ export class SelectorModalComponent<T> implements OnInit, OnDestroy {
                 }
             } catch (err) {
                 console.error('Failed to refresh selector options', err)
+                if (!this.destroyed) {
+                    const detail = err instanceof Error ? err.message : ''
+                    this.refreshError = detail || '请检查设备后重试'
+                }
             }
         })().finally(() => {
             this.refreshing = false

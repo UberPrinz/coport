@@ -143,6 +143,7 @@ export class SerialReconnectController {
     private epoch = 0
     private retryReturnToPaused = false
     private queuedReset: { replace?: SerialReplaceToken } | null = null
+    private pendingInFlightEndReason: { reason: string, message?: string } | null = null
 
     constructor (options: SerialReconnectOptions) {
         this.attemptConnect = options.attemptConnect
@@ -203,6 +204,7 @@ export class SerialReconnectController {
         this.epoch++
         this.clearTimer()
         this.retryReturnToPaused = false
+        this.pendingInFlightEndReason = null
         this.pausedReason = null
         this.waitMode = null
         this.active = undefined
@@ -279,8 +281,12 @@ export class SerialReconnectController {
             return
         }
         if (this.inFlight && this._state !== 'connected') {
+            if (reason === 'device_lost' || !this.pendingInFlightEndReason) {
+                this.pendingInFlightEndReason = { reason, message }
+            }
             return
         }
+        this.pendingInFlightEndReason = null
         this.clearTimer()
         this.retryReturnToPaused = false
         this.active = undefined
@@ -310,6 +316,7 @@ export class SerialReconnectController {
         }
         this.epoch++
         this.queuedReset = null
+        this.pendingInFlightEndReason = null
         this.clearTimer()
         this.retryReturnToPaused = false
         this.waitMode = null
@@ -329,6 +336,7 @@ export class SerialReconnectController {
         }
         this.epoch++
         this.queuedReset = null
+        this.pendingInFlightEndReason = null
         this.clearTimer()
         this.retryReturnToPaused = false
         this.nextDelayMs = null
@@ -342,6 +350,7 @@ export class SerialReconnectController {
         }
         this.clearTimer()
         this.inFlight = true
+        this.pendingInFlightEndReason = null
         this.attemptCount++
         this.trigger = trigger
         const attempt = this.attemptCount
@@ -358,6 +367,8 @@ export class SerialReconnectController {
 
     private finishAttempt (attemptEpoch: number, result: SerialAttemptResult): void {
         this.inFlight = false
+        const inFlightEnd = this.pendingInFlightEndReason
+        this.pendingInFlightEndReason = null
         if (this._state === 'disposed') {
             return
         }
@@ -386,7 +397,13 @@ export class SerialReconnectController {
             return
         }
 
-        const failure = result.error
+        const failure = result.error.code === 'channel_lost' && inFlightEnd?.reason === 'device_lost'
+            ? {
+                code: 'device_lost',
+                message: inFlightEnd.message ?? result.error.message,
+                retryable: true,
+            }
+            : result.error
         this.reason = failure.code
         this.message = failure.message
 
@@ -426,6 +443,8 @@ export class SerialReconnectController {
             return
         }
 
+        // Non-transient outcomes (including config_conflict during a paused manual
+        // probe) exit paused mode so conflict/disconnect actions are presented immediately.
         this.retryReturnToPaused = false
         this.waitMode = null
         this.pausedReason = null

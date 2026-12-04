@@ -11,6 +11,7 @@ import {
     SelectorOption,
     SelectorService,
     TranslateService,
+    serialProfileIdForPort,
 } from 'tabby-core'
 import { SerialProfileSettingsComponent } from './components/serialProfileSettings.component'
 import { SerialTabComponent } from './components/serialTab.component'
@@ -19,7 +20,6 @@ import {
     FormattedSerialPort,
     canonicalSerialPort,
     serialPortWeight,
-    serialProfileIdForPort,
 } from './services/serialPorts'
 import { BAUD_RATES, SerialProfile } from './api'
 
@@ -75,6 +75,14 @@ export class SerialProfilesService extends QuickConnectProfileProvider<SerialPro
     }
 
     async getBuiltinProfiles (): Promise<SerialProfile[]> {
+        return this.loadBuiltinProfiles(false)
+    }
+
+    async refreshBuiltinProfiles (): Promise<SerialProfile[]> {
+        return this.loadBuiltinProfiles(true)
+    }
+
+    private async loadBuiltinProfiles (throwOnError: boolean): Promise<SerialProfile[]> {
         if (this.hostApp.platform === Platform.Web) {
             return [
                 {
@@ -88,7 +96,7 @@ export class SerialProfilesService extends QuickConnectProfileProvider<SerialPro
         }
 
         const [{ ports, activeSessions }, prefs] = await Promise.all([
-            this.serial.listPortsWithState(),
+            this.serial.listPortsWithState({ throwOnError }),
             this.serial.getDevicePrefs(),
         ])
         this.updateCaches(activeSessions, prefs)
@@ -107,25 +115,31 @@ export class SerialProfilesService extends QuickConnectProfileProvider<SerialPro
     }
 
     async getNewTabParameters (profile: SerialProfile): Promise<NewTabParameters<SerialTabComponent> | null> {
+        const launchedFromRecent = this.injector.get(ProfilesService).isRecentProfileLaunch(profile)
         // ConfigProxy exposes options through accessors. A tab edits its own
         // values when switching targets or accepting another session's settings.
         profile = deepClone({ ...profile, options: { ...profile.options } })
         const rawPort = profile.options.port
         const canonicalPort = rawPort ? canonicalSerialPort(rawPort) : ''
-        if (canonicalPort && rawPort !== canonicalPort && this.hostApp.platform === Platform.macOS) {
-            profile.options.port = canonicalPort
-        }
 
-        const shouldApplyMemoryOrActive = Boolean(profile.isBuiltin || !profile.options.baudrate)
+        const isBuiltinOrUnsetBaud = Boolean(profile.isBuiltin || !profile.options.baudrate)
         let resolvedFromMemoryOrActive = false
 
-        if (this.hostApp.platform !== Platform.Web && canonicalPort && shouldApplyMemoryOrActive) {
-            const { activeSessions } = await this.serial.listPortsWithState()
-            const active = activeSessions.find(session => canonicalSerialPort(session.canonicalPath || session.path) === canonicalPort)
-            if (active) {
-                this.applySerialParams(profile, active.config)
-                resolvedFromMemoryOrActive = true
-            } else {
+        if (this.hostApp.platform !== Platform.Web && canonicalPort) {
+            if (isBuiltinOrUnsetBaud) {
+                const { activeSessions } = await this.serial.listPortsWithState()
+                const active = activeSessions.find(session => canonicalSerialPort(session.canonicalPath || session.path) === canonicalPort)
+                if (active) {
+                    this.applySerialParams(profile, active.config)
+                    resolvedFromMemoryOrActive = true
+                } else {
+                    const remembered = await this.serial.getDevicePrefs(canonicalPort)
+                    if (remembered) {
+                        this.applySerialParams(profile, remembered)
+                        resolvedFromMemoryOrActive = true
+                    }
+                }
+            } else if (launchedFromRecent) {
                 const remembered = await this.serial.getDevicePrefs(canonicalPort)
                 if (remembered) {
                     this.applySerialParams(profile, remembered)
@@ -170,9 +184,9 @@ export class SerialProfilesService extends QuickConnectProfileProvider<SerialPro
             return
         }
 
-        const buildOptions = async (): Promise<SelectorOption<SerialProfile>[]> => {
+        const buildOptions = async (throwOnError: boolean): Promise<SelectorOption<SerialProfile>[]> => {
             const [{ ports, activeSessions }, prefs] = await Promise.all([
-                this.serial.listPortsWithState(),
+                this.serial.listPortsWithState({ throwOnError }),
                 this.serial.getDevicePrefs(),
             ])
             this.updateCaches(activeSessions, prefs)
@@ -212,9 +226,9 @@ export class SerialProfilesService extends QuickConnectProfileProvider<SerialPro
 
         const selected = await this.selector.show<SerialProfile>(
             this.translate.instant('Select serial port'),
-            await buildOptions(),
+            await buildOptions(false),
             {
-                onRefresh: buildOptions,
+                onRefresh: () => buildOptions(true),
                 refreshTooltip: this.translate.instant('Refresh serial ports (⌘R / F5)'),
             },
         ).catch(() => null)
@@ -259,10 +273,6 @@ export class SerialProfilesService extends QuickConnectProfileProvider<SerialPro
         } else if (query.includes(':')) {
             baudrate = parseInt(port.split(':')[1]) || baudrate
             port = port.split(':')[0]
-        }
-
-        if (this.hostApp.platform === Platform.macOS) {
-            port = canonicalSerialPort(port)
         }
 
         return {

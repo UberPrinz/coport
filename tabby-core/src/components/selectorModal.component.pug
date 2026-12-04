@@ -17,6 +17,16 @@
         )
             i.fas.fa-sync-alt([class.fa-spin]='refreshing')
 
+    .selector-refresh-error.d-flex.align-items-center.justify-content-between(*ngIf='refreshError')
+        span.selector-refresh-error-text
+            i.fas.fa-exclamation-circle.me-2
+            | 刷新失败，请重试（{{refreshError}}）
+        button.btn.btn-sm.btn-link.selector-retry-btn(
+            type='button',
+            [disabled]='refreshing',
+            (click)='refresh()'
+        ) 重试
+
     .list-group.list-group-light(*ngIf='filteredOptions.length')
         ng-container(*ngFor='let option of filteredOptions; let i = index')
             label.group-header(

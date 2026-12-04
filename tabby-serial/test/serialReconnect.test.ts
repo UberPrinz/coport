@@ -443,4 +443,133 @@ describe('SerialReconnectController', () => {
         assert.equal(fake.pendingCount, 0)
         assert.deepEqual(eventsAfterDispose, [])
     })
+
+    it('transitions from paused manual retry to conflict on config_conflict while returning to paused on transient errors', async () => {
+        const fake = new FakeClock()
+        const active = {
+            port: '/dev/cu.usbserial-PAUSED',
+            baudrate: 115200,
+            databits: 8 as const,
+            stopbits: 1 as const,
+            parity: 'none',
+            flowControl: { rtscts: true, xon: false, xoff: false, xany: false },
+        }
+        const conflict = {
+            generation: 'gen-paused-conflict',
+            configRevision: 3,
+            uiAttached: false,
+            mcpRefs: 1,
+        }
+        let nextResult: SerialAttemptResult = {
+            ok: false,
+            error: { code: 'device_not_found', message: 'offline', retryable: true },
+        }
+
+        const controller = new SerialReconnectController({
+            clock: fake.clock,
+            attemptConnect: async () => nextResult,
+        })
+
+        controller.start()
+        await flushMicrotasks()
+        assert.equal(controller.state, 'waiting_device')
+
+        controller.pause()
+        assert.equal(controller.state, 'paused')
+        assert.equal(controller.getSnapshot().pausedReason, 'waiting_device')
+        assert.equal(fake.pendingCount, 0)
+
+        // Manual retry hits port_busy -> stays paused with updated pausedReason and no auto timer
+        nextResult = { ok: false, error: { code: 'port_busy', message: 'busy', retryable: true } }
+        assert.equal(controller.triggerImmediateRetry(), true)
+        await flushMicrotasks()
+        assert.equal(controller.state, 'paused')
+        assert.equal(controller.getSnapshot().pausedReason, 'waiting_busy')
+        assert.equal(fake.pendingCount, 0)
+
+        // Manual retry hits config_conflict -> enters conflict with active/conflict payload and no auto timer
+        nextResult = {
+            ok: false,
+            error: { code: 'config_conflict', message: 'conflict', retryable: false, active, conflict },
+        }
+        assert.equal(controller.triggerImmediateRetry(), true)
+        await flushMicrotasks()
+        assert.equal(controller.state, 'conflict')
+        assert.equal(controller.getSnapshot().pausedReason, null)
+        assert.deepEqual(controller.getSnapshot().active, active)
+        assert.deepEqual(controller.getSnapshot().conflict, conflict)
+        assert.equal(fake.pendingCount, 0)
+
+        // Pausing while an attempt is in-flight that returns config_conflict also enters conflict
+        const inFlight = deferred<SerialAttemptResult>()
+        const controller2 = new SerialReconnectController({
+            clock: fake.clock,
+            attemptConnect: () => inFlight.promise,
+        })
+        controller2.start()
+        await flushMicrotasks()
+        controller2.pause()
+        inFlight.resolve({
+            ok: false,
+            error: { code: 'config_conflict', message: 'conflict', retryable: false, active, conflict },
+        })
+        await flushMicrotasks()
+        assert.equal(controller2.state, 'conflict')
+        assert.deepEqual(controller2.getSnapshot().conflict, conflict)
+        assert.equal(fake.pendingCount, 0)
+    })
+
+    it('enters waiting_device when device_lost occurs mid-connect/attach instead of swallowing as channel_lost', async () => {
+        const fake = new FakeClock()
+        const pendingAttach = deferred<SerialAttemptResult>()
+        let attemptIndex = 0
+
+        const controller = new SerialReconnectController({
+            clock: fake.clock,
+            attemptConnect: () => {
+                attemptIndex++
+                if (attemptIndex === 1) {
+                    return pendingAttach.promise
+                }
+                if (attemptIndex === 2) {
+                    return Promise.resolve({
+                        ok: false,
+                        error: { code: 'device_lost', message: 'lost during attach', retryable: true },
+                    })
+                }
+                return Promise.resolve({ ok: true })
+            },
+        })
+
+        // Case 1: onSessionEnded('device_lost') arrives while attempt 1 is awaiting attach,
+        // and attempt 1 subsequently finishes with channel_lost -> promoted to waiting_device (500 ms).
+        controller.start()
+        await flushMicrotasks()
+        assert.equal(controller.state, 'connecting')
+        assert.equal(controller.attemptInFlight, true)
+
+        controller.onSessionEnded('device_lost', 'Serial device disconnected')
+        assert.equal(controller.state, 'connecting')
+
+        pendingAttach.resolve({
+            ok: false,
+            error: { code: 'channel_lost', message: 'Serial view was detached', retryable: false },
+        })
+        await flushMicrotasks()
+        assert.equal(controller.state, 'waiting_device')
+        assert.equal(controller.getSnapshot().reason, 'device_lost')
+        assert.deepEqual(fake.pendingDelays(), [SERIAL_DEVICE_RETRY_DELAY_MS])
+
+        // Case 2: next 500 ms attempt directly returns device_lost -> stays waiting_device (500 ms)
+        await fake.advanceBy(SERIAL_DEVICE_RETRY_DELAY_MS)
+        assert.equal(attemptIndex, 2)
+        assert.equal(controller.state, 'waiting_device')
+        assert.deepEqual(fake.pendingDelays(), [SERIAL_DEVICE_RETRY_DELAY_MS])
+
+        // Case 3: device returns on next 500 ms probe -> connects automatically
+        await fake.advanceBy(SERIAL_DEVICE_RETRY_DELAY_MS)
+        assert.equal(attemptIndex, 3)
+        assert.equal(controller.state, 'connected')
+        assert.equal(fake.pendingCount, 0)
+    })
 })

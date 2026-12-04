@@ -4,6 +4,12 @@ import { NewTabParameters } from './tabs.service'
 import { BaseTabComponent } from '../components/baseTab.component'
 import { QuickConnectProfileProvider, PartialProfile, PartialProfileGroup, Profile, ProfileGroup, ProfileProvider } from '../api/profileProvider'
 import { SelectorOption } from '../api/selector'
+import {
+    addProfileToBlacklist,
+    getProfileBlacklistIds,
+    isProfileBlacklistedInList,
+    removeProfileFromBlacklist,
+} from '../api/serialBlacklist'
 import { AppService } from './app.service'
 import { configMerge, ConfigProxy, ConfigService, FullyDefined } from './config.service'
 import { NotificationsService } from './notifications.service'
@@ -14,6 +20,7 @@ import slugify from 'slugify'
 
 @Injectable({ providedIn: 'root' })
 export class ProfilesService {
+    private recentLaunches = new WeakSet()
     private profileDefaults = {
         id: '',
         type: '',
@@ -88,10 +95,15 @@ export class ProfilesService {
     * arg: includeBuiltin (default: true) -> include BuiltinProfiles
     * arg: clone (default: false) -> return deepclone Array
     */
-    async getProfiles (options?: { includeBuiltin?: boolean, clone?: boolean }): Promise<PartialProfile<Profile>[]> {
+    async getProfiles (options?: { includeBuiltin?: boolean, clone?: boolean, refresh?: boolean }): Promise<PartialProfile<Profile>[]> {
         let list = this.config.store.profiles ?? []
         if (options?.includeBuiltin ?? true) {
-            const lists = await Promise.all(this.config.enabledServices(this.profileProviders).map(x => x.getBuiltinProfiles()))
+            const lists = await Promise.all(this.config.enabledServices(this.profileProviders).map(x => {
+                if (options?.refresh && typeof (x as any).refreshBuiltinProfiles === 'function') {
+                    return (x as any).refreshBuiltinProfiles()
+                }
+                return x.getBuiltinProfiles()
+            }))
             list = [
                 ...this.config.store.profiles ?? [],
                 ...lists.reduce((a, b) => a.concat(b), []),
@@ -180,8 +192,19 @@ export class ProfilesService {
         return null
     }
 
+    markRecentProfileLaunch (profile: object): void {
+        this.recentLaunches.add(profile)
+    }
+
+    isRecentProfileLaunch (profile: object): boolean {
+        return this.recentLaunches.has(profile)
+    }
+
     async newTabParametersForProfile <P extends Profile> (profile: PartialProfile<P>): Promise<NewTabParameters<BaseTabComponent>|null> {
         const fullProfile = this.getConfigProxyForProfile(profile)
+        if (this.isRecentProfileLaunch(profile)) {
+            this.markRecentProfileLaunch(fullProfile)
+        }
         const params = await this.providerForProfile(fullProfile)?.getNewTabParameters(fullProfile) ?? null
         if (params) {
             params.inputs ??= {}
@@ -222,77 +245,42 @@ export class ProfilesService {
     }
 
     getProfileBlacklistIds (profile: PartialProfile<Profile>): string[] {
-        const ids = new Set<string>()
-        if (profile.id) {
-            ids.add(profile.id)
-            if (profile.type === 'serial') {
-                if (profile.id.startsWith('serial:port-devcu-')) {
-                    ids.add('serial:port-devtty-' + profile.id.slice('serial:port-devcu-'.length))
-                } else if (profile.id.startsWith('serial:port-devtty-')) {
-                    ids.add('serial:port-devcu-' + profile.id.slice('serial:port-devtty-'.length))
-                }
-            }
-        }
-        if (profile.type === 'serial' && profile.isBuiltin && typeof profile.options?.port === 'string') {
-            const darwinMatch = /^\/dev\/(?:cu|tty)\.(.+)$/.exec(profile.options.port)
-            if (darwinMatch) {
-                ids.add(`serial:port-${slugify(`/dev/cu.${darwinMatch[1]}`).replace('.', '-')}`)
-                ids.add(`serial:port-${slugify(`/dev/tty.${darwinMatch[1]}`).replace('.', '-')}`)
-            }
-        }
-        return [...ids]
+        return getProfileBlacklistIds(profile)
     }
 
     isProfileBlacklisted (profile: PartialProfile<Profile>): boolean {
         const blacklist: string[] = this.config.store.profileBlacklist ?? []
-        if (!blacklist.length) {
-            return false
-        }
-        return this.getProfileBlacklistIds(profile).some(id => blacklist.includes(id))
+        return isProfileBlacklistedInList(profile, blacklist)
     }
 
     blacklistProfile (profile: PartialProfile<Profile>): void {
-        const canonicalId = profile.type === 'serial' && profile.id?.startsWith('serial:port-devtty-')
-            ? 'serial:port-devcu-' + profile.id.slice('serial:port-devtty-'.length)
-            : profile.id
-        if (!canonicalId) {
-            return
-        }
         const blacklist: string[] = this.config.store.profileBlacklist ?? []
-        if (!blacklist.includes(canonicalId)) {
-            this.config.store.profileBlacklist = [...blacklist, canonicalId]
-        }
+        this.config.store.profileBlacklist = addProfileToBlacklist(profile, blacklist)
     }
 
     unblacklistProfile (profile: PartialProfile<Profile>): void {
-        const ids = new Set(this.getProfileBlacklistIds(profile))
-        if (!ids.size) {
-            return
-        }
         const blacklist: string[] = this.config.store.profileBlacklist ?? []
-        this.config.store.profileBlacklist = blacklist.filter(x => !ids.has(x))
+        this.config.store.profileBlacklist = removeProfileFromBlacklist(profile, blacklist)
     }
 
     async resolveRecentProfile (recent: PartialProfile<Profile>): Promise<PartialProfile<Profile>> {
         const normalized: PartialProfile<Profile> = deepClone(recent)
-        if (normalized.type === 'serial') {
-            if (typeof normalized.options?.port === 'string') {
-                normalized.options.port = normalized.options.port.replace(/^\/dev\/tty\./, '/dev/cu.')
+        const markIfSerial = (candidate: PartialProfile<Profile>): PartialProfile<Profile> => {
+            if (candidate.type === 'serial') {
+                this.markRecentProfileLaunch(candidate)
             }
-            if (normalized.id?.startsWith('serial:port-devtty-')) {
-                normalized.id = 'serial:port-devcu-' + normalized.id.slice('serial:port-devtty-'.length)
-            }
+            return candidate
         }
 
         if (!normalized.id) {
-            return normalized
+            return markIfSerial(normalized)
         }
 
         const profiles = await this.getProfiles()
         const aliasSet = new Set(normalized.type === 'serial' ? this.getProfileBlacklistIds(normalized) : [normalized.id])
         const match = profiles.find(x => x.id && (x.id === normalized.id || aliasSet.has(x.id)))
         if (!match) {
-            return normalized
+            return markIfSerial(normalized)
         }
 
         if (match.type === 'serial' && match.isBuiltin) {
@@ -302,13 +290,14 @@ export class ProfilesService {
                     mergedOptions[key] = value
                 }
             }
-            if (typeof mergedOptions.port === 'string') {
-                mergedOptions.port = mergedOptions.port.replace(/^\/dev\/tty\./, '/dev/cu.')
-            }
-            return {
+            return markIfSerial({
                 ...deepClone(match),
                 options: mergedOptions,
-            }
+            })
+        }
+
+        if (match.type === 'serial') {
+            return markIfSerial(deepClone(match))
         }
 
         return match
@@ -327,9 +316,6 @@ export class ProfilesService {
                     nextOptions[key] = tabOptions[key]
                 }
             }
-        }
-        if (typeof nextOptions.port === 'string') {
-            nextOptions.port = nextOptions.port.replace(/^\/dev\/tty\./, '/dev/cu.')
         }
         if (entry.id?.startsWith('serial:port-devtty-')) {
             entry.id = 'serial:port-devcu-' + entry.id.slice('serial:port-devtty-'.length)
@@ -401,7 +387,7 @@ export class ProfilesService {
 
         return new Promise<PartialProfile<Profile>|null>(async (resolve, reject) => {
             try {
-                const buildOptions = async (): Promise<SelectorOption<void>[]> => {
+                const buildOptions = async (refresh = false): Promise<SelectorOption<void>[]> => {
                     const recentProfiles = this.getRecentProfiles()
 
                     let options: SelectorOption<void>[] = recentProfiles.map((p, i) => ({
@@ -432,7 +418,7 @@ export class ProfilesService {
                         })
                     }
 
-                    let profiles = await this.getProfiles()
+                    let profiles = await this.getProfiles({ refresh })
 
                     if (!this.config.store.terminal.showBuiltinProfiles) {
                         profiles = profiles.filter(x => !x.isBuiltin)
@@ -505,12 +491,12 @@ export class ProfilesService {
                     return options
                 }
 
-                const options = await buildOptions()
+                const options = await buildOptions(false)
                 await this.selector.show(
                     this.translate.instant('Select profile or enter an address'),
                     options,
                     {
-                        onRefresh: buildOptions,
+                        onRefresh: () => buildOptions(true),
                         refreshTooltip: this.translate.instant('Refresh profiles and serial ports (⌘R / F5)'),
                     },
                 ).catch(() => reject())

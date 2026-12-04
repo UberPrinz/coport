@@ -20,6 +20,10 @@ export interface SerialPortsState {
     activeSessions: ActiveSerialSessionSummary[]
 }
 
+export interface ListPortsOptions {
+    throwOnError?: boolean
+}
+
 @Injectable({ providedIn: 'root' })
 export class SerialService {
     private constructor (
@@ -30,7 +34,7 @@ export class SerialService {
         return this.hostApp.platform === Platform.Web ? WSABinding : autoDetect()
     }
 
-    async listPortsWithState (): Promise<SerialPortsState> {
+    async listPortsWithState (options?: ListPortsOptions): Promise<SerialPortsState> {
         try {
             if (this.hostApp.platform === Platform.Web) {
                 const rawPorts = await WSABinding.list()
@@ -42,6 +46,10 @@ export class SerialService {
             const response = await ipcRenderer.invoke('coport-serial:list-ports', {})
             if (!response?.ok) {
                 console.error('Failed to list serial ports', response?.error)
+                if (options?.throwOnError) {
+                    const reason = response?.error?.message ?? response?.error?.code ?? 'Failed to list serial ports'
+                    throw new Error(String(reason))
+                }
                 return { ports: [], activeSessions: [] }
             }
             const rawPorts: ListedSerialPort[] = response.result?.ports ?? []
@@ -52,6 +60,9 @@ export class SerialService {
             }
         } catch (err) {
             console.error('Failed to list serial ports', err)
+            if (options?.throwOnError) {
+                throw err
+            }
             return { ports: [], activeSessions: [] }
         }
     }

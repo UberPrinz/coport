@@ -2,14 +2,15 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { orderMatchedSiblings } from '../../../tabby-core/src/api/selector.ts'
 import {
+    addProfileToBlacklist,
     canonicalSerialPort,
-    formatSerialPorts,
-    isSerialIdBlacklisted,
+    getProfileBlacklistIds,
+    isProfileBlacklistedInList,
+    removeProfileFromBlacklist,
     serialBlacklistAliases,
-    serialPortWeight,
     serialProfileIdForPort,
-    unblacklistSerialIds,
-} from '../../../tabby-serial/src/services/serialPorts.ts'
+} from '../../../tabby-core/src/api/serialBlacklist.ts'
+import { formatSerialPorts, serialPortWeight } from '../../../tabby-serial/src/services/serialPorts.ts'
 
 test('prefers WCH and annotates the corresponding Apple port', () => {
     const input = [
@@ -95,7 +96,7 @@ test('merges active background MCP sessions onto matching ports and appends non-
     assert.equal(formatted[2].activeSession?.mcpRefs, 2)
 })
 
-test('matches and unblacklists legacy devtty and canonical devcu serial profile IDs together', () => {
+test('shared production blacklist logic hides legacy devtty entries, clears both IDs on unblacklist, and writes canonical devcu', () => {
     const cuId = serialProfileIdForPort('/dev/cu.Bluetooth-Incoming-Port')
     const fromTtyId = serialProfileIdForPort('/dev/tty.Bluetooth-Incoming-Port')
     assert.equal(cuId, 'serial:port-devcu-Bluetooth-Incoming-Port')
@@ -110,17 +111,54 @@ test('matches and unblacklists legacy devtty and canonical devcu serial profile 
     assert.deepEqual(serialBlacklistAliases('/dev/tty.Bluetooth-Incoming-Port'), aliasesFromCu)
     assert.deepEqual(serialBlacklistAliases('/dev/cu.Bluetooth-Incoming-Port'), aliasesFromCu)
 
-    const legacyBlacklist = ['serial:port-devtty-Bluetooth-Incoming-Port', 'serial:port-devcu-Other']
-    assert.equal(isSerialIdBlacklisted(cuId, legacyBlacklist), true)
-    assert.equal(isSerialIdBlacklisted('/dev/cu.Bluetooth-Incoming-Port', legacyBlacklist), true)
-    assert.equal(isSerialIdBlacklisted('serial:port-devcu-NotBlocked', legacyBlacklist), false)
+    const builtinProfile = {
+        id: cuId,
+        type: 'serial',
+        isBuiltin: true,
+        options: { port: '/dev/cu.Bluetooth-Incoming-Port' },
+    }
+    const customProfile = {
+        id: 'serial:custom:bluetooth-debug:1234',
+        type: 'serial',
+        isBuiltin: false,
+        options: { port: '/dev/cu.Bluetooth-Incoming-Port' },
+    }
+    const otherProfile = {
+        id: 'serial:port-devcu-NotBlocked',
+        type: 'serial',
+        isBuiltin: true,
+        options: { port: '/dev/cu.NotBlocked' },
+    }
 
+    assert.deepEqual(getProfileBlacklistIds(builtinProfile), aliasesFromCu)
+    assert.deepEqual(getProfileBlacklistIds(customProfile), ['serial:custom:bluetooth-debug:1234'])
+
+    // Legacy config.yaml entry with devtty hides the canonical devcu builtin profile
+    const legacyBlacklist = ['serial:port-devtty-Bluetooth-Incoming-Port', 'serial:port-devcu-Other']
+    assert.equal(isProfileBlacklistedInList(builtinProfile, legacyBlacklist), true)
+    assert.equal(isProfileBlacklistedInList(customProfile, legacyBlacklist), false)
+    assert.equal(isProfileBlacklistedInList(otherProfile, legacyBlacklist), false)
+
+    // Unblacklisting via production helper removes both legacy devtty and canonical devcu IDs
     const mixedBlacklist = [
         'serial:port-devtty-Bluetooth-Incoming-Port',
         'serial:port-devcu-Bluetooth-Incoming-Port',
         'serial:port-devcu-Other',
     ]
-    assert.deepEqual(unblacklistSerialIds(cuId, mixedBlacklist), ['serial:port-devcu-Other'])
+    const afterUnblacklist = removeProfileFromBlacklist(builtinProfile, mixedBlacklist)
+    assert.deepEqual(afterUnblacklist, ['serial:port-devcu-Other'])
+    assert.equal(isProfileBlacklistedInList(builtinProfile, afterUnblacklist), false)
+
+    // Re-blacklisting writes canonical devcu ID without rewriting unrelated legacy entries
+    const withUnrelatedLegacy = ['serial:port-devtty-KeepUntouched']
+    const afterBlacklist = addProfileToBlacklist(
+        { id: 'serial:port-devtty-Bluetooth-Incoming-Port', type: 'serial', isBuiltin: true },
+        withUnrelatedLegacy,
+    )
+    assert.deepEqual(afterBlacklist, [
+        'serial:port-devtty-KeepUntouched',
+        'serial:port-devcu-Bluetooth-Incoming-Port',
+    ])
 })
 
 test('WCH remains first in filtered results without moving unrelated profiles', () => {

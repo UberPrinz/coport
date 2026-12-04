@@ -10,6 +10,7 @@ import {
     SelectorOption,
     SelectorService,
     SplitTabComponent,
+    serialProfileIdForPort,
 } from 'tabby-core'
 import { BaseTerminalTabComponent, ConnectableTerminalTabComponent, XTermFrontend } from 'tabby-terminal'
 import {
@@ -24,7 +25,6 @@ import { SerialService } from '../services/serial.service'
 import {
     canonicalSerialPort,
     serialPortWeight,
-    serialProfileIdForPort,
 } from '../services/serialPorts'
 import {
     SerialActiveParams,
@@ -37,6 +37,7 @@ import {
 
 const OSC_FOCUS_IN = Buffer.from('\x1b[I')
 const OSC_FOCUS_OUT = Buffer.from('\x1b[O')
+const MAX_BAUD_RATE = 0xffffffff
 
 /** @hidden */
 @Component({
@@ -58,6 +59,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
     private closing = false
     private switchingTarget = false
     private hasConnectedOnce = false
+    private currentAttemptId = 0
     private activeAttemptSession: SerialSession|null = null
     private confirmedNonStandardBauds = new Set<number>()
     private lastTerminalNoticeKey: string | null = null
@@ -117,7 +119,12 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
             return ''
         }
         const parityChar = active.parity ? active.parity.slice(0, 1).toUpperCase() : 'N'
-        return `${active.baudrate} (${active.databits}${parityChar}${active.stopbits})`
+        const activeFlow = this.formatFlowControl(active.flowControl)
+        const requestedFlow = this.formatFlowControl(this.profile.options)
+        const flowPart = activeFlow === requestedFlow
+            ? `流控 ${activeFlow}`
+            : `流控 ${activeFlow}，当前请求 ${requestedFlow}`
+        return `${active.baudrate} (${active.databits}${parityChar}${active.stopbits} · ${flowPart})`
     }
 
     get conflictHolderSummary (): string {
@@ -173,7 +180,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         }
         const state = this.reconnectController.state
         if (state === 'waiting_device' || state === 'waiting_busy' || state === 'paused' || state === 'disconnected') {
-            this.reconnectController.triggerImmediateRetry()
+            this.retryNow()
             return
         }
         if (state !== 'connected' || !this.session?.open) {
@@ -190,6 +197,10 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
     async initializeSession () {
         await super.initializeSession()
         const baudrate = Number(this.profile.options.baudrate)
+        if (this.skipNonStandardBaudConfirm && baudrate) {
+            this.confirmedNonStandardBauds.add(baudrate)
+            this.skipNonStandardBaudConfirm = false
+        }
         const confirmed = await this.confirmNonStandardBaudRateIfNeeded(baudrate)
         if (!confirmed || this.closing) {
             return
@@ -249,9 +260,9 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         const profilesService = this.injector.get(ProfilesService)
         const currentCanonical = this.profile.options.port ? canonicalSerialPort(this.profile.options.port) : ''
 
-        const buildOptions = async (): Promise<SelectorOption<SerialPortInfo>[]> => {
+        const buildOptions = async (throwOnError: boolean): Promise<SelectorOption<SerialPortInfo>[]> => {
             const [{ ports }, prefs] = await Promise.all([
-                this.serial.listPortsWithState(),
+                this.serial.listPortsWithState({ throwOnError }),
                 this.serial.getDevicePrefs(),
             ])
             const options: SelectorOption<SerialPortInfo>[] = []
@@ -295,9 +306,9 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
 
         const selected = await this.selector.show<SerialPortInfo>(
             this.translate.instant('Select serial port'),
-            await buildOptions(),
+            await buildOptions(false),
             {
-                onRefresh: buildOptions,
+                onRefresh: () => buildOptions(true),
                 refreshTooltip: this.translate.instant('Refresh serial ports (⌘R / F5)'),
             },
         ).catch(() => null)
@@ -311,6 +322,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
             if (!this.session?.open) {
                 this.isDisconnectedByHand = false
                 this.lastTerminalNoticeKey = null
+                this.currentAttemptId++
                 this.reconnectController.resetAndConnect()
             }
             return
@@ -319,15 +331,16 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         this.switchingTarget = true
         this.isDisconnectedByHand = false
         this.lastTerminalNoticeKey = null
+        this.currentAttemptId++
         try {
             if (selected.activeSession) {
                 this.applySerialConfig(selected.activeSession.config)
-                this.skipNonStandardBaudConfirm = true
+                this.confirmedNonStandardBauds.add(selected.activeSession.config.baudrate)
             } else {
                 const remembered = await this.serial.getDevicePrefs(nextPort)
                 if (remembered) {
                     this.applySerialConfig({ ...remembered, port: nextPort })
-                    this.skipNonStandardBaudConfirm = true
+                    this.confirmedNonStandardBauds.add(remembered.baudrate)
                 } else {
                     this.profile.options.port = nextPort
                     if (!this.profile.options.baudrate) {
@@ -360,14 +373,16 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         if (this.hostApp.platform === Platform.Web) {
             return
         }
-        const rate = await this.selector.show<number>(
-            this.translate.instant(_('Baud rate')),
-            BAUD_RATES.map(x => ({
-                name: x.toString(), result: x, weight: x,
-            })),
-        ).catch(() => null)
-        if (!rate || this.closing) {
+        const rate = await this.promptBaudRate()
+        if (!rate || this.isClosing()) {
             return
+        }
+
+        if (rate !== this.profile.options.baudrate) {
+            const confirmed = await this.confirmNonStandardBaudRateIfNeeded(rate)
+            if (!confirmed || this.isClosing()) {
+                return
+            }
         }
 
         if (this.session?.open) {
@@ -380,13 +395,16 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         this.profile.options.baudrate = rate
         this.isDisconnectedByHand = false
         this.lastTerminalNoticeKey = null
+        this.currentAttemptId++
         const pending = this.activeAttemptSession
         if (pending && !pending.open) {
             this.activeAttemptSession = null
             this.setSession(null)
             await pending.destroy().catch(() => undefined)
         }
-        this.reconnectController.resetAndConnect()
+        if (!this.isClosing()) {
+            this.reconnectController.resetAndConnect()
+        }
     }
 
     pauseReconnect (): void {
@@ -409,9 +427,10 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
             return
         }
         this.applyActiveParams(active)
-        this.skipNonStandardBaudConfirm = true
+        this.confirmedNonStandardBauds.add(active.baudrate)
         this.isDisconnectedByHand = false
         this.lastTerminalNoticeKey = null
+        this.currentAttemptId++
         this.reconnectController.resetAndConnect()
     }
 
@@ -422,9 +441,52 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         }
         this.isDisconnectedByHand = false
         this.lastTerminalNoticeKey = null
+        this.currentAttemptId++
         this.reconnectController.resetAndConnect({
             generation: conflict.generation,
             configRevision: conflict.configRevision,
+        })
+    }
+
+    private promptBaudRate (): Promise<number | null> {
+        return new Promise<number | null>(resolve => {
+            let settled = false
+            const finish = (value: number | null) => {
+                if (!settled) {
+                    settled = true
+                    resolve(value)
+                }
+            }
+            const options: SelectorOption<undefined>[] = [
+                ...BAUD_RATES.map(rate => ({
+                    name: rate.toString(),
+                    weight: rate,
+                    callback: () => finish(rate),
+                })),
+                {
+                    name: this.translate.instant('Custom baud rate'),
+                    freeInputPattern: this.translate.instant('Custom baud rate: %s'),
+                    description: '1–4294967295',
+                    weight: Number.MAX_SAFE_INTEGER,
+                    callback: (raw?: string) => {
+                        const trimmed = (raw ?? '').trim()
+                        if (!/^\d+$/.test(trimmed)) {
+                            this.notifications.error(this.translate.instant('Invalid baud rate: {value}', { value: trimmed }))
+                            finish(null)
+                            return
+                        }
+                        const parsed = Number(trimmed)
+                        if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_BAUD_RATE) {
+                            this.notifications.error(this.translate.instant('Baud rate must be an integer between 1 and 4294967295'))
+                            finish(null)
+                            return
+                        }
+                        finish(parsed)
+                    },
+                },
+            ]
+            void this.selector.show<undefined>(this.translate.instant(_('Baud rate')), options)
+                .catch(() => finish(null))
         })
     }
 
@@ -439,6 +501,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         context: SerialAttemptContext,
         replace?: SerialReplaceToken,
     ): Promise<SerialAttemptResult> {
+        const attemptId = ++this.currentAttemptId
         const session = new SerialSession(this.injector, this.profile, {
             focus: () => this.focusSerialTab(),
             replay: (snapshot, meta) => {
@@ -465,17 +528,22 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
 
         try {
             await session.start(replace ? { replace } : undefined)
-            if (this.closing || this.activeAttemptSession !== session) {
+            this.stopSpinner()
+            if (this.isClosing() || this.currentAttemptId !== attemptId) {
                 await session.destroy().catch(() => undefined)
                 return { ok: false, error: { code: 'channel_lost', message: 'Serial attempt superseded', retryable: false } }
             }
-            this.stopSpinner()
             if (session.focusedExisting) {
-                this.activeAttemptSession = null
+                if (this.activeAttemptSession === session) {
+                    this.activeAttemptSession = null
+                }
                 this.destroy()
                 return { ok: true, focusedExisting: true }
             }
             if (!session.open) {
+                if (this.activeAttemptSession === session) {
+                    this.activeAttemptSession = null
+                }
                 const reason = session.endReason
                 if (reason === 'device_lost') {
                     if (this.profile.behaviorOnSessionEnd === 'close') {
@@ -486,6 +554,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
                 return { ok: false, error: { code: 'channel_lost', message: 'Serial session detached', retryable: false } }
             }
             this.hasConnectedOnce = true
+            this.isDisconnectedByHand = false
             this.lastTerminalNoticeKey = null
             if (session.canonicalPath && this.profile.isBuiltin) {
                 this.setTitle(this.profile.name)
@@ -502,7 +571,13 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
             }
             await session.destroy().catch(() => undefined)
 
-            if (replace && error instanceof SerialIpcError && error.code === 'channel_lost' && !this.closing) {
+            if (!this.isClosing() && this.currentAttemptId === attemptId && session.endReason === 'device_lost') {
+                if (this.profile.behaviorOnSessionEnd === 'close') {
+                    return { ok: false, error: { code: 'channel_lost', message: 'Serial session closed', retryable: false } }
+                }
+                return { ok: false, error: { code: 'device_lost', message: 'Serial device disconnected', retryable: true } }
+            }
+            if (replace && error instanceof SerialIpcError && error.code === 'channel_lost' && !this.isClosing() && this.currentAttemptId === attemptId) {
                 // Target session selected for replacement ended before replace ran; try fresh open once.
                 return this.runSingleAttempt(context, undefined)
             }
@@ -533,6 +608,9 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         this.reconnectSnapshot = snapshot
         if (this.closing || snapshot.state === 'disposed') {
             return
+        }
+        if (snapshot.state === 'connected') {
+            this.isDisconnectedByHand = false
         }
 
         const visualKey = `${this.visualStateKey(snapshot)}:${snapshot.reason ?? ''}:${this.profile.options.port}:${this.profile.options.baudrate}`
@@ -570,8 +648,8 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         } else if (snapshot.state === 'paused') {
             void this.write(`\r\n${colors.black.bgWhite(' Serial ')} 已暂停自动重连（按任意键或点击“立即重试”手动探测）\r\n`)
         } else if (snapshot.state === 'conflict') {
-            const activeBaud = snapshot.active?.baudrate ?? '?'
-            void this.write(`\r\n${colors.black.bgRed(' Serial ')} ${colors.yellow(`端口 ${port} 已被其他会话以 ${activeBaud} bps 打开，请选择接回或替换`)}\r\n`)
+            const activeSummary = this.conflictParamsSummary || `${snapshot.active?.baudrate ?? '?'} bps`
+            void this.write(`\r\n${colors.black.bgRed(' Serial ')} ${colors.yellow(`端口 ${port} 已被其他会话以 ${activeSummary} 打开，请选择接回或替换`)}\r\n`)
         } else if (snapshot.reason && snapshot.reason !== 'disconnected' && snapshot.reason !== 'channel_lost') {
             void this.write(`\r\n${colors.black.bgRed(' X ')} ${colors.red(snapshot.message ?? snapshot.reason)}\r\n`)
         } else if (snapshot.previousState === 'connected') {
@@ -589,8 +667,25 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
         return snapshot.state
     }
 
+    private formatFlowControl (flow: { rtscts?: boolean, xon?: boolean, xoff?: boolean, xany?: boolean } | undefined): string {
+        const flags: string[] = []
+        if (flow?.rtscts) {
+            flags.push('RTS/CTS')
+        }
+        if (flow?.xon) {
+            flags.push('XON')
+        }
+        if (flow?.xoff) {
+            flags.push('XOFF')
+        }
+        if (flow?.xany) {
+            flags.push('XANY')
+        }
+        return flags.length ? flags.join('+') : '无流控'
+    }
+
     private async confirmNonStandardBaudRateIfNeeded (baudrate: number): Promise<boolean> {
-        if (!baudrate || BAUD_RATES.includes(baudrate) || this.skipNonStandardBaudConfirm || this.confirmedNonStandardBauds.has(baudrate)) {
+        if (!baudrate || BAUD_RATES.includes(baudrate) || this.confirmedNonStandardBauds.has(baudrate)) {
             return true
         }
         if (this.hostApp.platform !== Platform.Web && this.profile.options.port) {
@@ -615,7 +710,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
     }
 
     private applyActiveParams (active: SerialActiveParams): void {
-        this.profile.options.port = canonicalSerialPort(active.port)
+        this.profile.options.port = active.port
         this.profile.options.baudrate = active.baudrate
         this.profile.options.databits = active.databits
         this.profile.options.stopbits = active.stopbits
@@ -665,6 +760,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
 
     async disconnect (): Promise<void> {
         this.isDisconnectedByHand = true
+        this.currentAttemptId++
         this.stopSpinner()
         const current = this.session ?? this.activeAttemptSession
         this.reconnectController.markDisconnected('disconnected', 'Disconnected by user')
@@ -676,6 +772,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
     }
 
     async reconnect (): Promise<void> {
+        this.currentAttemptId++
         if (this.session?.canDisconnect) {
             await this.disconnect()
         } else if (this.activeAttemptSession) {
@@ -696,6 +793,7 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
 
     ngOnDestroy (): void {
         this.closing = true
+        this.currentAttemptId++
         this.reconnectController.dispose()
         this.detachSessionHandlers()
         const current = this.session ?? this.activeAttemptSession
