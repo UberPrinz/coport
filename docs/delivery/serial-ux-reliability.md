@@ -169,3 +169,12 @@ S7 的 Paused 态额外使用真实左右分屏。在串口旁通过目录打开
     1. `[P2][用户体验]` 从旧 `/dev/tty.*` 保存配置打开当前离线设备时，在等待态工具栏端口按钮标题与文案直接读取原始 `profile.options.port` 显示 `/dev/tty.*`（连上后会被 `canonicalPath` 转为 `/dev/cu.*`），涉及 `tabby-serial/src/components/serialTab.component.pug`。
     2. `[P2][用户体验]` 当用户手写 `config.yaml` 为 `type: serial` 配置指定非 `serial:` 前缀的自定义 ID（如 `id: bench-uart`）时，`tabby-core/src/api/serialBlacklist.ts` 的 `serialBlacklistAliases` 会将其转成 `serial:port-bench-uart`，导致设置页隐藏判定与取消隐藏失效（内置串口 `serial:port-devcu-*` / `serial:port-devtty-*` 及 UI 创建的 `serial:custom:...` 不受影响）。
 - **审查结论与下一节点**：R1 + R2 共 2 轮审查已完成，残余 P0 = 0、P1 = 0；停止自动审查循环，将上述 2 项 P2 与 L4 真机体验项一并提交用户进入 **G3 真机验收**（被测提交 `f272b25418da1554d93f0efd9600fb247a1cbd01`，签名包 `dist/coport-serial-ux/mac-arm64/Coport.app`，CDHash `5cb799a07bd68be8be60c915ac55f6243c451e17`）。
+
+## G3 真机验收通过
+
+- **验收环境与候选包**：macOS arm64 真机，加载用户真实 `~/Library/Application Support/Coport` 数据目录运行候选签名包 `dist/coport-serial-ux/mac-arm64/Coport.app`（被测代码提交 `f272b25418da1554d93f0efd9600fb247a1cbd01`，CDHash `5cb799a07bd68be8be60c915ac55f6243c451e17`）。
+- **用户结论**：用户在彻底退出旧包并切换至候选签名包后完成 L4 三项真机体验（FTDI/CH340 热插拔自动重连与滚屏保留、无 MCP 关标签释放与 WindTerm 交替打开、按设备记参数不重复弹波特率框与在线切高波特率 / 刷新切口 / 蓝牙黑名单保持），确认「测试通过」，放行 R2 增量残余的 2 项低影响 P2，并明确指示提交 PR、等待 CI 通过后合入 `main`。
+- **宿主机核验观测**：
+  - 进程确认运行目标候选包 `dist/coport-serial-ux/mac-arm64/Coport.app`（PID `62406`）；
+  - 设备参数记忆文件 `~/Library/Application Support/Coport/coport-serial-settings.json` 已原子落盘，权限严格为 `-rw-------`（`0600`，195 字节）；
+  - `lsof -p 62406` 确认当前仅持有活跃会话对应的单一 callout 句柄 `/dev/cu.usbserial-A45P861Z`（fd `59u`），无 `/dev/tty.*` 重复或残留泄漏句柄。

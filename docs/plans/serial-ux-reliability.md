@@ -47,5 +47,6 @@ MVP 覆盖：M1 + M2 + M3 共同构成完整首期范围。
 | M2 | 前端交互与重连控制定向验收通过 | `042324ce..4cd2c5b5`，见[交付记录](../delivery/serial-ux-reliability.md) | 交接 M3 |
 | M3 | 打包跨端仿真及全部自动化门禁通过 | `94ec1809..ced5b76b`，见[交付记录](../delivery/serial-ux-reliability.md) | 进入统一独立审查（R1） |
 | R1 + R2 | R1 首审 13 项全部修复并在 R2 增量核验关闭（20 组全量验证通过，0 P0 / 0 P1，增量残余 2 项 P2 并入 G3 交用户拍板） | `2dc8592b..f272b254`（证据 `7eef7025`），见[交付记录](../delivery/serial-ux-reliability.md) | 进入 G3 真机验收（FTDI/CH340 热插拔、WindTerm 交替占用、高波特率切换与蓝牙黑名单） |
+| G3 真机验收 | 通过（用户确认全部 L4 体验通过，放行 2 项 R2 增量 P2 并授权提交与合入） | 被测提交 `f272b254`，候选包 `dist/coport-serial-ux/mac-arm64/Coport.app`，见[交付记录](../delivery/serial-ux-reliability.md#g3-真机验收通过) | 推送 `feat/serial-ux-reliability`，创建汇总 PR 至 `main`，待 CI 全绿后合入 |
 
-M1–M3 及 R1 + R2 统一审查已收敛（残余 P0 = 0、P1 = 0，2 项 R2 增量 P2 并入 G3 交用户一并拍板）。当前等待用户基于签名包 `dist/coport-serial-ux/mac-arm64/Coport.app`（被测代码提交 `f272b254`）完成 G3 真机验收，通过后推进 G4 汇总 PR 与 CI。
+M1–M3、R1 + R2 统一审查与 G3 真机验收均已通过（残余 P0 = 0、P1 = 0，2 项 R2 增量 P2 由用户放行）。当前推进汇总 PR 创建、GitHub Actions CI 验收及合入 `main`。
