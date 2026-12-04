@@ -347,17 +347,17 @@ export class ProfilesSettingsTabComponent extends BaseComponent {
     }
 
     blacklistProfile (profile: PartialProfile<Profile>): void {
-        this.config.store.profileBlacklist = [...this.config.store.profileBlacklist, profile.id]
+        this.profilesService.blacklistProfile(profile)
         this.config.save()
     }
 
     unblacklistProfile (profile: PartialProfile<Profile>): void {
-        this.config.store.profileBlacklist = this.config.store.profileBlacklist.filter(x => x !== profile.id)
+        this.profilesService.unblacklistProfile(profile)
         this.config.save()
     }
 
     isProfileBlacklisted (profile: PartialProfile<Profile>): boolean {
-        return profile.id && this.config.store.profileBlacklist.includes(profile.id)
+        return this.profilesService.isProfileBlacklisted(profile)
     }
 
     getQuickConnectProviders (): ProfileProvider<Profile>[] {

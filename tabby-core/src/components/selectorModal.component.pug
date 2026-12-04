@@ -1,11 +1,31 @@
 .modal-body
-    input.form-control.form-control-lg(
-        type='text',
-        [(ngModel)]='filter',
-        autofocus,
-        [placeholder]='name',
-        (ngModelChange)='onFilterChange()'
-    )
+    .selector-header.d-flex.align-items-center
+        input.form-control.form-control-lg(
+            type='text',
+            [(ngModel)]='filter',
+            autofocus,
+            [placeholder]='name',
+            (ngModelChange)='onFilterChange()'
+        )
+        button.btn.btn-link.selector-refresh-btn(
+            *ngIf='onRefresh',
+            type='button',
+            [disabled]='refreshing',
+            [title]='refreshTooltip || "Refresh (⌘R / F5)"',
+            aria-label='Refresh',
+            (click)='refresh()'
+        )
+            i.fas.fa-sync-alt([class.fa-spin]='refreshing')
+
+    .selector-refresh-error.d-flex.align-items-center.justify-content-between(*ngIf='refreshError')
+        span.selector-refresh-error-text
+            i.fas.fa-exclamation-circle.me-2
+            | 刷新失败，请重试（{{refreshError}}）
+        button.btn.btn-sm.btn-link.selector-retry-btn(
+            type='button',
+            [disabled]='refreshing',
+            (click)='refresh()'
+        ) 重试
 
     .list-group.list-group-light(*ngIf='filteredOptions.length')
         ng-container(*ngFor='let option of filteredOptions; let i = index')

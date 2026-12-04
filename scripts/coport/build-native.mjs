@@ -17,10 +17,16 @@ if (process.platform === 'darwin') {
     }
     const output = resolve(root, 'app/dist/coport-queued-read.node')
     mkdirSync(dirname(output), { recursive: true })
-    execFileSync('clang', [
+    const compile = (file, flags = []) => execFileSync('clang', [
         '-bundle', '-undefined', 'dynamic_lookup', '-arch', process.env.ARCH ?? process.arch,
-        '-I', headers, '-o', output, resolve(root, 'app/lib/coport/queuedRead.c'),
+        ...flags, '-I', headers, '-o', file, resolve(root, 'app/lib/coport/queuedRead.c'),
     ], { stdio: 'inherit' })
+    compile(output)
+    if (process.argv.includes('--sim-speed-probe')) {
+        compile(resolve(root, 'dist/coport-m1/compiled/serial-speed-probe.node'), [
+            '-include', resolve(root, 'scripts/coport/sim/serial-speed-probe.h'),
+        ])
+    }
     const shim = resolve(root, 'dist/coport-mcp')
     mkdirSync(dirname(shim), { recursive: true })
     const arch = process.env.ARCH ?? process.arch

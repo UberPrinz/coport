@@ -3,7 +3,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -35,9 +35,10 @@ async function tool (name, args) {
     assert.equal(result.isError, 'error' in result.structuredContent)
     return result.structuredContent
 }
+const serialUx = process.argv[3] === '--serial-ux'
 const geometry = process.argv[3] === '--geometry'
 const splitAttach = process.argv[3] === '--split-attach'
-const lifecycle = geometry || splitAttach || process.argv[3] === '--lifecycle'
+const lifecycle = serialUx || geometry || splitAttach || process.argv[3] === '--lifecycle'
 const hexMonitor = process.argv.includes('--hex-monitor')
 const device = process.argv[4]
 if (lifecycle) {
@@ -53,9 +54,10 @@ environment.TABBY_PLUGINS = ''
 environment.COPORT_TEST_ADB = join(run, 'no-adb')
 const preferences = {
     enableWelcomeTab: false,
+    ...(serialUx ? { accessibility: { animations: false } } : {}),
     // Split attach opens every view explicitly. Recovering a serial-only split
     // restores its empty wrapper even though the serial pane opts out.
-    recoverTabs: !splitAttach,
+    recoverTabs: !splitAttach && !serialUx,
     appearance: { frame: 'native' },
     terminal: { frontend: 'xterm', autoOpen: false },
     ...(lifecycle ? {
@@ -64,14 +66,19 @@ const preferences = {
             clearServiceMessagesOnConnect: true,
             options: {
                 port: device, baudrate: 115200, databits: 8, stopbits: 1, parity: 'none',
-                ...(geometry || splitAttach ? {} : hexMonitor ? { outputMode: 'hex' } : {
+                ...(geometry || splitAttach || serialUx ? {} : hexMonitor ? { outputMode: 'hex' } : {
                     scripts: [{ expect: 'COPORT-LOGIN', send: 'login-once' }],
                 }),
             },
         }, {
             type: 'serial', id: 'serial:isolated-nonstandard', name: nonStandardProfile, behaviorOnSessionEnd: 'keep',
             options: { port: device, baudrate: 961200 },
-        }],
+        }, ...(serialUx ? [
+            { type: 'serial', id: 'serial:legacy', name: 'Isolated legacy path', options: { port: '/dev/tty.coport-' + basename(run), baudrate: 115200 } },
+            { type: 'serial', id: 'serial:hotplug', name: 'Isolated hotplug', options: { port: join(run, 'hotplug'), baudrate: 115200 } },
+            { type: 'serial', id: 'serial:standard-conflict', name: 'Isolated standard conflict', options: { port: device, baudrate: 230400 } },
+            { type: 'serial', id: 'serial:conflict', name: 'Isolated conflict', options: { port: device, baudrate: 921600 } },
+        ] : [])],
     } : {}),
 }
 // JSON is valid YAML and preserves the old Tabby profile schema unchanged.
@@ -326,17 +333,21 @@ async function exerciseGeometry (port, target) {
         await setFixtureSize(next, cols, rows)
         return next
     }
+    mcp = await connectMcp()
     const wide = { cols: 120, rows: 28, x: 1, y: 0, lines: ['B' + 'A'.repeat(99), ''] }
     const narrow = { cols: 80, rows: 24, x: 1, y: 0, lines: ['B' + 'A'.repeat(79), ''] }
     await setFixtureSize(target, wide.cols, wide.rows)
     const opened = await openProfile(target)
     assert.equal(opened.ok, true)
+    assert.deepEqual(await tool('open_serial', { path: device }), {
+        session_id: opened.result.generation.toUpperCase(), path: device, reused: true,
+    })
     console.log(JSON.stringify({ case: 'geometry-write-wide', reply: '\x1b[28;120R\x1b[1;2R' }))
     await assertGeometry(target, wide)
     for (const expected of [wide, narrow]) {
         target = await reopen(target, expected.cols, expected.rows, expected === wide ? '\x1b[28;120R\x1b[1;2R' : undefined)
         const reused = await openProfile(target)
-        assert.deepEqual(reused, { ok: true, result: { generation: opened.result.generation, reused: true } })
+        assert.deepEqual(reused, { ok: true, result: { generation: opened.result.generation, canonicalPath: device, configRevision: 1, reused: true } })
         await assertGeometry(target, expected)
     }
 
@@ -347,7 +358,6 @@ async function exerciseGeometry (port, target) {
 
     assert.equal(await evaluate(target, `require('electron').ipcRenderer.invoke('coport-serial:disconnect',
         { generation: ${JSON.stringify(opened.result.generation)} }).then(x => x.ok)`), true)
-    mcp = await connectMcp()
     const ai = await tool('open_serial', { path: device })
     assert.equal(ai.reused, false)
     assert.notEqual(ai.session_id.toLowerCase(), opened.result.generation.toLowerCase())
@@ -356,10 +366,26 @@ async function exerciseGeometry (port, target) {
     target = await reopen(target, 120, 28)
     await waitFor(() => readFile(join(run, 'geometry-write-ai'), 'utf8').then(() => true))
     const attached = await openProfile(target)
-    assert.deepEqual(attached, { ok: true, result: { generation: ai.session_id.toLowerCase(), reused: true } })
+    assert.deepEqual(attached, { ok: true, result: { generation: ai.session_id.toLowerCase(), canonicalPath: device, configRevision: 1, reused: true } })
     await assertGeometry(target, {
         ...wide, y: 1, lines: ['A'.repeat(80), 'B' + 'A'.repeat(19)],
     })
+    await mcp.close()
+    mcp = undefined
+    const externalOpen = async label => {
+        await waitFor(() => countFds() === 0, 1500)
+        console.log(JSON.stringify({ case: label }))
+        await waitFor(() => readFile(join(run, label), 'utf8').then(() => true))
+    }
+    await evaluate(target, "document.querySelector('tab-header.active .buttons button:last-child, tab-header:last-of-type .buttons button:last-child').click()")
+    await waitFor(() => evaluate(target, "!document.querySelector('serial-tab')"))
+    await externalOpen('external-after-tab')
+    assert.equal((await openProfile(target)).ok, true)
+    await evaluate(target, 'setTimeout(() => require("@electron/remote").getCurrentWindow().close(), 100); true')
+    await waitFor(async () => !await renderer(port))
+    await externalOpen('external-after-window')
+    execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { timeout: 4000 })
+    target = await readyWindow(port)
     await quit(target)
     assert.equal(countFds(), 0)
 }
@@ -442,7 +468,7 @@ async function exerciseSplitAttach (port, target) {
     await checkCleanWindow()
     const opened = await tool('open_serial', { path: device })
     const generation = opened.session_id.toLowerCase()
-    const reused = { ok: true, result: { generation, reused: true } }
+    const reused = { ok: true, result: { generation, canonicalPath: device, configRevision: 1, reused: true } }
     assert.equal(opened.reused, false)
     assert.equal(countFds(app.pid), 1)
 
@@ -570,6 +596,11 @@ try {
     const { port, target } = await start()
     if (!lifecycle) {
         await quit(target)
+    } else if (serialUx) {
+        const { exerciseSerialUx } = await import('./sim/serial_ux.mjs')
+        await exerciseSerialUx({ target, run, device, second: process.argv[5], openProfile, connectMcp,
+            countFds: () => execFileSync('/usr/sbin/lsof', ['-p', String(app.pid), '-Fn'], { encoding: 'utf8' })
+                .split('\n').filter(line => line === 'n' + device || line === 'n' + process.argv[5]).length, quit })
     } else if (geometry) {
         await exerciseGeometry(port, target)
     } else if (splitAttach) {

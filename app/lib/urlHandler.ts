@@ -5,7 +5,7 @@ export function isTabbyURL (arg: string): boolean {
     return arg.toLowerCase().startsWith('tabby://')
 }
 
-export function parseTabbyURL (url: string, cwd: string = process.cwd()): any {
+export function parseTabbyURL (url: string): any {
     try {
         if (!isTabbyURL(url)) {
             return null
@@ -14,7 +14,7 @@ export function parseTabbyURL (url: string, cwd: string = process.cwd()): any {
         // NOTE: the url host may be lowercased (xdg-open), need to use the original command
         const urlInstance = new URL(url)
         const command = urlInstance.host || urlInstance.pathname.replace(/^\/+/, '')
-        const config = createParserConfig(cwd)
+        const config = createParserConfig()
         const commandConfig = config.commands.find(cmd => {
             const primaryCommand = Array.isArray(cmd.command) ? cmd.command[0] : cmd.command
             return command.toLowerCase() === primaryCommand.split(/\s+/)[0].toLowerCase()
@@ -29,6 +29,11 @@ export function parseTabbyURL (url: string, cwd: string = process.cwd()): any {
             _: [actualCommand],
         }
         for (const [key, value] of urlInstance.searchParams.entries()) {
+            if (actualCommand === 'open' && key === 'directory') {
+                const current = argv.directory
+                argv.directory = current === undefined ? value : [current].flat().concat(value)
+                continue
+            }
             let parsedValue: any = value
             const optionConfig = commandConfig.options?.[key] ?? commandConfig.positionals?.[key]
             if (optionConfig) {
@@ -51,9 +56,11 @@ export function parseTabbyURL (url: string, cwd: string = process.cwd()): any {
                 parsedValue = value
             }
             argv[key] = parsedValue
+            if (actualCommand === 'open' && key === 'new-tab') {
+                argv.newTab = parsedValue
+            }
         }
 
-        console.log(`URL Handler - Safely parsed [${url}] to:`, JSON.stringify(argv))
         return argv
     } catch (e) {
         console.error('Failed to parse tabby:// URL:', e)

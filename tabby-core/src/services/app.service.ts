@@ -71,6 +71,7 @@ export class AppService {
     private tabRemoved = new Subject<BaseTabComponent>()
     private tabClosed = new Subject<BaseTabComponent>()
     private tabDragActive = new Subject<BaseTabComponent|null>()
+    private tabBarFilesDropped = new Subject<string[]>()
     private ready = new AsyncSubject<void>()
     private recoveryStateChangedHint = new Subject<void>()
 
@@ -82,6 +83,7 @@ export class AppService {
     get tabRemoved$ (): Observable<BaseTabComponent> { return this.tabRemoved }
     get tabClosed$ (): Observable<BaseTabComponent> { return this.tabClosed }
     get tabDragActive$ (): Observable<BaseTabComponent|null> { return this.tabDragActive }
+    get tabBarFilesDropped$ (): Observable<string[]> { return this.tabBarFilesDropped }
 
     /** Fires once when the app is ready */
     get ready$ (): Observable<void> { return this.ready }
@@ -576,6 +578,11 @@ export class AppService {
     /** @hidden */
     emitTabDragEnded (): void {
         this.tabDragActive.next(null)
+    }
+
+    /** @hidden */
+    emitTabBarFilesDropped (paths: string[]): void {
+        this.tabBarFilesDropped.next(paths)
     }
 
     /**

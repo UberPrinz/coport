@@ -67,7 +67,7 @@ export class ProfileTreeComponent extends BaseComponent {
                 group.profiles = group.profiles.filter(x => !x.isTemplate)
 
                 // remove blocklisted profiles
-                group.profiles = group.profiles.filter(x => x.id && !this.config.store.profileBlacklist.includes(x.id))
+                group.profiles = group.profiles.filter(x => x.id && !this.profilesService.isProfileBlacklisted(x))
             }
         }
 
@@ -214,7 +214,7 @@ export class ProfileTreeComponent extends BaseComponent {
             })
 
             const matches = new FuzzySearch(
-                profiles.filter(p => !p.isTemplate),
+                profiles.filter(p => !p.isTemplate && (!p.id || !this.profilesService.isProfileBlacklisted(p))),
                 ['name', 'description'],
                 { sort: false },
             ).search(q)

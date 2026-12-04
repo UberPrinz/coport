@@ -73,6 +73,8 @@ export class AppRootComponent {
     @ViewChild('activeTransfersDropdown') activeTransfersDropdown: NgbDropdown
     unsortedTabs: BaseTabComponent[] = []
     activeTransfers: FileTransfer[] = []
+    tabBarFileDropActive = false
+    private tabBarDragDepth = 0
     private logger: Logger
 
     constructor (
@@ -82,7 +84,7 @@ export class AppRootComponent {
         public hostApp: HostAppService,
         public config: ConfigService,
         public app: AppService,
-        platform: PlatformService,
+        private platform: PlatformService,
         log: LogService,
         ngbModal: NgbModal,
         _themes: ThemesService,
@@ -226,7 +228,90 @@ export class AppRootComponent {
 
     @HostListener('drop')
     onDrop () {
+        this.resetTabBarFileDrop()
         return false
+    }
+
+    @HostListener('window:drop')
+    @HostListener('window:dragend')
+    resetTabBarFileDrop (): void {
+        this.tabBarDragDepth = 0
+        this.tabBarFileDropActive = false
+    }
+
+    onTabBarDragEnter (event: DragEvent): void {
+        if (!this.isFileDragEvent(event)) {
+            return
+        }
+        event.preventDefault()
+        event.stopPropagation()
+        this.tabBarDragDepth++
+        this.tabBarFileDropActive = true
+    }
+
+    onTabBarDragOver (event: DragEvent): void {
+        if (!this.isFileDragEvent(event)) {
+            return
+        }
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.dataTransfer) {
+            event.dataTransfer.dropEffect = 'copy'
+        }
+        if (!this.tabBarFileDropActive) {
+            this.tabBarFileDropActive = true
+            this.tabBarDragDepth = Math.max(1, this.tabBarDragDepth)
+        }
+    }
+
+    onTabBarDragLeave (event: DragEvent): void {
+        if (!this.isFileDragEvent(event)) {
+            return
+        }
+        this.tabBarDragDepth = Math.max(0, this.tabBarDragDepth - 1)
+        if (this.tabBarDragDepth === 0) {
+            this.tabBarFileDropActive = false
+        }
+    }
+
+    onTabBarDrop (event: DragEvent): void {
+        if (!this.isFileDragEvent(event)) {
+            return
+        }
+        this.resetTabBarFileDrop()
+        event.preventDefault()
+        event.stopPropagation()
+
+        const files = Array.from(event.dataTransfer?.files ?? [])
+        const paths: string[] = []
+        for (const file of files) {
+            let filePath: string | null = null
+            try {
+                filePath = this.platform.getPathForFile?.(file) ?? null
+            } catch {
+                filePath = null
+            }
+            if (!filePath) {
+                const fallbackPath = (file as unknown as { path?: unknown }).path
+                if (typeof fallbackPath === 'string' && fallbackPath.trim()) {
+                    filePath = fallbackPath
+                }
+            }
+            if (filePath) {
+                paths.push(filePath)
+            }
+        }
+        if (paths.length > 0) {
+            this.app.emitTabBarFilesDropped(paths)
+        }
+    }
+
+    private isFileDragEvent (event: DragEvent): boolean {
+        const types = event.dataTransfer?.types
+        if (!types) {
+            return false
+        }
+        return Array.from(types).includes('Files')
     }
 
     hasVerticalTabs () {

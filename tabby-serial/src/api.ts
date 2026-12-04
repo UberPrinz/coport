@@ -6,6 +6,10 @@ import { Subject, Observable } from 'rxjs'
 import { Injector, NgZone } from '@angular/core'
 import { BaseSession, ConnectableTerminalProfile, InputProcessingOptions, InputProcessor, LoginScriptsOptions, SessionMiddleware, StreamProcessingOptions, TerminalStreamProcessor, UTF8SplitterMiddleware, XTermFrontend } from 'tabby-terminal'
 import { SerialService } from './services/serial.service'
+import { ActiveSerialSessionSummary, StoredSerialPrefs } from './services/serialPorts'
+import { SerialActiveParams, SerialConflictInfo, SerialReplaceToken } from './utils/serialReconnect'
+
+export { ActiveSerialSessionSummary, StoredSerialPrefs, SerialActiveParams, SerialConflictInfo, SerialReplaceToken }
 
 export interface SerialProfile extends ConnectableTerminalProfile {
     options: SerialProfileOptions
@@ -32,6 +36,49 @@ export const BAUD_RATES = [
 export interface SerialPortInfo {
     name: string
     description?: string
+    activeSession?: ActiveSerialSessionSummary
+}
+
+export interface SerialIpcErrorPayload {
+    code: string
+    message: string
+    retryable?: boolean
+    active?: SerialActiveParams
+    conflict?: SerialConflictInfo
+}
+
+export interface SerialBaudUpdateResult {
+    baudrate: number
+    configRevision: number
+    persisted: boolean
+}
+
+export interface SerialSessionStartOptions {
+    replace?: SerialReplaceToken
+}
+
+export class SerialIpcError extends Error {
+    readonly code: string
+    readonly retryable: boolean
+    readonly active?: SerialActiveParams
+    readonly conflict?: SerialConflictInfo
+
+    constructor (payload: SerialIpcErrorPayload) {
+        super(payload.active ? `${payload.code}: ${payload.message} (${JSON.stringify(payload.active)})` : `${payload.code}: ${payload.message}`)
+        this.name = 'SerialIpcError'
+        this.code = payload.code
+        this.retryable = Boolean(payload.retryable)
+        this.active = payload.active
+        this.conflict = payload.conflict
+    }
+}
+
+let fallbackViewCounter = 0
+function createViewId (): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID()
+    }
+    return `serial-view-${Date.now()}-${++fallbackViewCounter}`
 }
 
 class SlowFeedMiddleware extends SessionMiddleware {
@@ -44,9 +91,16 @@ class SlowFeedMiddleware extends SessionMiddleware {
 
 export class SerialSession extends BaseSession {
     // coport: Only the main process opens or closes a physical device.
+    readonly viewId = createViewId()
     focusedExisting = false
+    reused = false
+    canonicalPath?: string
+    configRevision = 1
+    endReason?: string
+
     get canDisconnect (): boolean { return Boolean(this.generation) && !this.disposed }
     private generation?: string
+    private ensureStarted = false
     private disposed = false
     private ready = false
     private replayingStartupInput = false
@@ -56,7 +110,9 @@ export class SerialSession extends BaseSession {
     private desiredSize?: XTermFrontend['terminalSize']
 
     get serviceMessage$ (): Observable<string> { return this.serviceMessage }
+    get ended$ (): Observable<{ reason: string }> { return this.ended }
     private serviceMessage = new Subject<string>()
+    private ended = new Subject<{ reason: string }>()
     private streamProcessor: TerminalStreamProcessor
     private zone: NgZone
     private notifications: NotificationsService
@@ -65,7 +121,11 @@ export class SerialSession extends BaseSession {
     constructor (
         injector: Injector,
         public profile: SerialProfile,
-        private view: { focus: () => void, replay: (snapshot: string) => Promise<void>, flush: () => Promise<void> },
+        private view: {
+            focus: () => void
+            replay: (snapshot: string, meta: { reused: boolean }) => Promise<void>
+            flush: () => Promise<void>
+        },
         private frontend: XTermFrontend,
     ) {
         super(injector.get(LogService).create(`serial-${profile.options.port}`))
@@ -85,29 +145,57 @@ export class SerialSession extends BaseSession {
         this.middleware.push(new InputProcessor(profile.options.input))
     }
 
-    async start (): Promise<void> {
+    async start (startOptions?: SerialSessionStartOptions): Promise<void> {
         const { port: configuredPort, baudrate, databits, stopbits, parity, rtscts, xon, xoff, xany } = this.profile.options
         const config = { port: configuredPort, baudrate: Number(baudrate), databits, stopbits, parity, rtscts, xon, xoff, xany }
         if (!config.port) {
             const port = (await this.serialService.listPorts()).at(0)
             if (!port) {
-                throw new Error('No serial ports found')
+                throw new SerialIpcError({
+                    code: 'device_not_found',
+                    message: 'No serial ports found',
+                    retryable: true,
+                })
             }
             this.profile.options.port = config.port = port.name
         }
 
         const ensure = this.profile.options.outputMode === 'hex' ? 'ensure-hex-view' : 'ensure'
-        const result = await this.invoke<{ generation: string, reused: boolean, focus?: object, activeBaudrate?: number }>(ensure, {
-            config, reveal: true, windowId: getCurrentWindow().id, profileId: this.profile.id, ...this.frontend.terminalSize,
+        this.ensureStarted = true
+        const result = await this.invoke<{
+            generation: string
+            reused: boolean
+            canonicalPath?: string
+            configRevision?: number
+            focus?: object
+            activeBaudrate?: number
+        }>(ensure, {
+            config,
+            reveal: true,
+            windowId: getCurrentWindow().id,
+            profileId: this.profile.id,
+            viewId: this.viewId,
+            ...(startOptions?.replace ? { replace: startOptions.replace } : {}),
+            ...this.frontend.terminalSize,
         })
         if (result.focus) {
             this.focusedExisting = true
             return
         }
         this.generation = result.generation
+        this.reused = Boolean(result.reused)
+        this.configRevision = result.configRevision ?? 1
         if (this.disposed) {
-            await this.invoke('detach', { generation: result.generation })
+            await this.invoke('detach', { generation: result.generation, viewId: this.viewId }).catch(() => undefined)
             return
+        }
+        if (result.canonicalPath) {
+            this.canonicalPath = result.canonicalPath
+            // A configured symlink can follow a re-enumerated adapter. Keep its
+            // name for retry; normalize legacy Darwin dial-in paths for display.
+            if (config.port.startsWith('/dev/tty.')) {
+                this.profile.options.port = result.canonicalPath
+            }
         }
         if (result.activeBaudrate) {
             this.profile.options.baudrate = result.activeBaudrate
@@ -116,8 +204,8 @@ export class SerialSession extends BaseSession {
         ipcRenderer.on('coport-serial:focus', this.onFocus)
         ipcRenderer.on('coport-serial:output', this.onOutput)
         ipcRenderer.on('coport-serial:resized', this.onResized)
-        ipcRenderer.on('coport-serial:ended', this.onEnd)
-        ipcRenderer.on('coport-serial:view-detached', this.onEnd)
+        ipcRenderer.on('coport-serial:ended', this.onEnded)
+        ipcRenderer.on('coport-serial:view-detached', this.onViewDetached)
         try {
             const size = this.frontend.terminalSize
             this.desiredSize = size
@@ -131,7 +219,7 @@ export class SerialSession extends BaseSession {
             if (this.isDisposed()) {
                 return
             }
-            await this.view.replay(snapshot)
+            await this.view.replay(snapshot, { reused: this.reused })
             if (this.isDisposed()) {
                 return
             }
@@ -182,8 +270,7 @@ export class SerialSession extends BaseSession {
         if (response.ok) {
             return response.result
         }
-        const { code, message, active } = response.error
-        throw new Error(active ? `${code}: ${message} (${JSON.stringify(active)})` : `${code}: ${message}`)
+        throw new SerialIpcError(response.error)
     }
 
     private onFocus = (_, { generation }) => {
@@ -252,9 +339,16 @@ export class SerialSession extends BaseSession {
         })
     }
 
-    private onEnd = (_, { generation, reason }) => {
+    private onEnded = (_, { generation, reason }: { generation: string, reason?: string }) => {
         if (generation === this.generation) {
-            this.zone.run(() => void this.destroy(reason === 'device_lost'))
+            const normalized = reason ?? 'disconnected'
+            this.zone.run(() => void this.destroy(normalized === 'device_lost', normalized))
+        }
+    }
+
+    private onViewDetached = (_, { generation }: { generation: string }) => {
+        if (generation === this.generation) {
+            this.zone.run(() => void this.destroy(false, 'view_detached'))
         }
     }
 
@@ -266,11 +360,20 @@ export class SerialSession extends BaseSession {
             .catch(error => this.zone.run(() => this.notifications.error(error.message)))
     }
 
-    async changeBaudRate (baudrate: number): Promise<void> {
-        if (this.open && this.generation) {
-            await this.invoke('update-baudrate', { generation: this.generation, baudrate })
-            this.profile.options.baudrate = baudrate
+    async changeBaudRate (baudrate: number): Promise<SerialBaudUpdateResult | null> {
+        if (!this.open || !this.generation) {
+            return null
         }
+        const result = await this.invoke<SerialBaudUpdateResult>('update-baudrate', {
+            generation: this.generation,
+            baudrate,
+        })
+        this.profile.options.baudrate = result.baudrate
+        this.configRevision = result.configRevision
+        if (!result.persisted) {
+            this.notifications.info('波特率已生效，但记忆保存失败')
+        }
+        return result
     }
 
     async disconnect (): Promise<void> {
@@ -278,16 +381,21 @@ export class SerialSession extends BaseSession {
             try {
                 await this.invoke('disconnect', { generation: this.generation })
             } finally {
-                await this.destroy()
+                await this.destroy(false, 'disconnected')
             }
         }
     }
 
-    async destroy (deviceLost = false): Promise<void> {
+    async destroy (deviceLost = false, reason?: string): Promise<void> {
         if (this.disposed) {
             return
         }
         this.disposed = true
+        if (reason) {
+            this.endReason = reason
+        } else if (deviceLost && !this.endReason) {
+            this.endReason = 'device_lost'
+        }
         this.pending.length = 0
         if (this.frontend.requestResize === this.requestResize) {
             this.frontend.requestResize = undefined
@@ -295,8 +403,12 @@ export class SerialSession extends BaseSession {
         ipcRenderer.off('coport-serial:focus', this.onFocus)
         ipcRenderer.off('coport-serial:output', this.onOutput)
         ipcRenderer.off('coport-serial:resized', this.onResized)
-        ipcRenderer.off('coport-serial:ended', this.onEnd)
-        ipcRenderer.off('coport-serial:view-detached', this.onEnd)
+        ipcRenderer.off('coport-serial:ended', this.onEnded)
+        ipcRenderer.off('coport-serial:view-detached', this.onViewDetached)
+        if (this.endReason) {
+            this.ended.next({ reason: this.endReason })
+        }
+        this.ended.complete()
         this.serviceMessage.complete()
         if (deviceLost && !this.open) {
             // BaseSession emits these only after open. A reserved generation
@@ -305,8 +417,11 @@ export class SerialSession extends BaseSession {
             this.destroyed.next()
         }
         await super.destroy()
-        if (this.generation) {
-            await this.invoke('detach', { generation: this.generation }).catch(() => undefined)
+        if (Boolean(this.generation) || this.ensureStarted) {
+            await this.invoke('detach', {
+                ...(this.generation ? { generation: this.generation } : {}),
+                viewId: this.viewId,
+            }).catch(() => undefined)
         }
     }
 

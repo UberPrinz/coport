@@ -6,7 +6,7 @@ type Submission = 'none' | 'awaitingPrompt' | 'ambiguous'
 type Escape = 'none' | 'start' | 'ss3' | number[]
 
 export class SerialFailure extends Error {
-    constructor (public readonly code: string, message: string, public readonly active?: object) {
+    constructor (public readonly code: string, message: string, public readonly active?: object, public readonly conflict?: object) {
         super(message)
     }
 }
@@ -33,6 +33,7 @@ export class SerialHub {
     private bracketedPaste = false
     private evidence?: { token: symbol, stale: number }
     private closed = false
+    writesPaused = false
     humanWriteSeq = 0
     onEnqueued?: (data: Buffer) => void
 
@@ -42,14 +43,13 @@ export class SerialHub {
 
     get connected (): boolean { return !this.closed }
     get humanInputPending (): boolean { return this.inputOwner === 'human' }
-    get wantsWrite (): boolean { return !!this.writes.length && !this.bytesAheadOfInterrupt }
+    get hasPendingWrites (): boolean { return !!this.writes.length }
+    get wantsWrite (): boolean { return !this.writesPaused && !!this.writes.length && !this.bytesAheadOfInterrupt }
 
     enqueue (data: Buffer, source: WriteSource, done?: () => void): number {
+        this.checkWritable()
         this.reserve(data.length)
         try {
-            if (this.closed) {
-                throw new SerialFailure('channel_lost', 'Serial session ended')
-            }
             if (!data.length) {
                 return 0
             }
@@ -88,10 +88,17 @@ export class SerialHub {
         }
     }
 
-    enqueueUrgent (data: Buffer, done?: () => void): symbol | undefined {
+    private checkWritable (): void {
         if (this.closed) {
             throw new SerialFailure('channel_lost', 'Serial session ended')
         }
+        if (this.writesPaused) {
+            throw new SerialFailure('busy', 'Serial settings are being updated')
+        }
+    }
+
+    enqueueUrgent (data: Buffer, done?: () => void): symbol | undefined {
+        this.checkWritable()
         if (!data.length) {
             return undefined
         }
@@ -268,7 +275,7 @@ export class SerialHub {
 
     drainWrites (): void {
         let budget = SERIAL_BUDGET
-        while (this.writes.length && budget > 0) {
+        while (!this.writesPaused && this.writes.length && budget > 0) {
             const write = this.writes[0]
             if (this.pendingInterrupt && write.interrupt === this.pendingInterrupt) {
                 this.bytesAheadOfInterrupt ??= this.device.queuedReadBytes()

@@ -4,6 +4,7 @@ import { TerminalTabComponent } from '../components/terminalTab.component'
 import { LocalProfile } from '../api'
 import { resolveGuestCWD } from '../wslPath'
 import { isDirectorySync } from '../util'
+import { selectLocalShellProfile } from '../utils/localDirectoryQuickOpen'
 
 @Injectable({ providedIn: 'root' })
 export class TerminalService {
@@ -25,6 +26,14 @@ export class TerminalService {
             profile = profiles.filter(x => x.type === 'local' && x.isBuiltin)[0]
         }
         return profile
+    }
+
+    async getDefaultLocalProfile (): Promise<PartialProfile<LocalProfile> | null> {
+        const profiles = await this.profilesService.getProfiles()
+        return selectLocalShellProfile(
+            profiles,
+            this.config.store.terminal.profile,
+        ) as PartialProfile<LocalProfile> | null
     }
 
     /**

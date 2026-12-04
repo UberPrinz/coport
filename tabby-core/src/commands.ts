@@ -41,7 +41,7 @@ export class CoreCommandProvider extends CommandProvider {
                 locations: [CommandLocation.StartPage],
                 icon: require('./icons/history.svg'),
                 run: async () => {
-                    const p = (await this.profilesService.getProfiles()).find(x => x.id === profile.id) ?? profile
+                    const p = await this.profilesService.resolveRecentProfile(profile)
                     this.profilesService.launchProfile(p)
                 },
             })),

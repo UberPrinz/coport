@@ -3,6 +3,7 @@ import * as crypto from 'crypto'
 import * as fs from 'fs/promises'
 import * as fsSync from 'fs'
 import * as os from 'os'
+import { webUtils } from 'electron'
 import promiseIpc, { RendererProcessType } from 'electron-promise-ipc'
 import { execFile } from 'mz/child_process'
 import { Injectable, NgZone } from '@angular/core'
@@ -58,9 +59,17 @@ export class ElectronPlatformService extends PlatformService {
             this.zone.run(() => this.displayMetricsChanged.next())
         })
 
+        electron.ipcRenderer.on('coport-shell-integration:changed', () => {
+            this.zone.run(() => this.shellIntegrationChanged.next())
+        })
+
         electron.nativeTheme.on('updated', () => {
             this.zone.run(() => this.themeChanged.next(this.getTheme()))
         })
+    }
+
+    getPathForFile (file: File): string | null {
+        return webUtils.getPathForFile(file) || null
     }
 
     private async collectAllFiles (dir: string, root: DirectoryUpload, opened: FileUpload[]): Promise<DirectoryUpload> {

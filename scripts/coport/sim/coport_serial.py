@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """M1 main-process acceptance against two PTYs created by this process."""
 import argparse
+import fcntl
+import select
 import json
 import os
 from pathlib import Path
 import pty
 import selectors
+import signal
 import subprocess
 import tempfile
+import termios
 import time
 import tty
 
@@ -71,6 +75,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("electron", help="Electron binary or packaged Coport.app for --lifecycle")
     group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--serial-ux", action="store_true")
     group.add_argument("--extended", action="store_true")
     group.add_argument("--timeout", action="store_true")
     group.add_argument("--lifecycle", action="store_true")
@@ -82,8 +87,9 @@ def main():
     args = parser.parse_args()
     master, slave = pty.openpty()
     second_master, second_slave = pty.openpty()
+    attach_master = attach_slave = None
     try:
-        if args.lifecycle or args.hex_monitor or args.geometry or args.split_attach:
+        if args.serial_ux or args.lifecycle or args.hex_monitor or args.geometry or args.split_attach:
             device = os.ttyname(slave)
             if not (args.geometry or args.split_attach):
                 os.close(slave)
@@ -91,9 +97,14 @@ def main():
             smoke = Path(__file__).resolve().parents[1] / "smoke.mjs"
             mode = "--geometry" if args.geometry else "--split-attach" if args.split_attach else "--lifecycle"
             command = ["node", smoke, args.electron, mode, device]
+            if args.serial_ux:
+                command = ["node", smoke, args.electron, "--serial-ux", device, os.ttyname(second_slave)]
             if args.hex_monitor:
                 command.append("--hex-monitor")
-            with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
+            with tempfile.TemporaryDirectory(prefix="coport-sim-", dir="/tmp") as scratch, subprocess.Popen(
+                command, stdout=subprocess.PIPE, text=True, start_new_session=True,
+                env={**os.environ, "TMPDIR": scratch},
+            ) as process:
                 try:
                     run_dir = None
                     for line in process.stdout:
@@ -105,6 +116,45 @@ def main():
                         if event["case"] == "split-attach-device-lost":
                             os.close(master)
                             master = None
+                        if event["case"].startswith("ux-"):
+                            kind = event["case"]
+                            if kind == "ux-no-input":
+                                assert wire(master, .1) == b""
+                            elif kind == "ux-attach-device":
+                                attach_master, attach_slave = pty.openpty()
+                                (run_dir / "hotplug").symlink_to(os.ttyname(attach_slave))
+                            elif kind == "ux-attach-loss":
+                                (run_dir / "hotplug").unlink()
+                                os.close(attach_master)
+                                os.close(attach_slave)
+                                attach_master = attach_slave = None
+                            elif kind == "ux-lock":
+                                slave = os.open(device, os.O_RDWR | os.O_NOCTTY)
+                                fcntl.flock(slave, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                attrs = termios.tcgetattr(slave)
+                                attrs[3] |= termios.ECHO | termios.ICANON
+                                termios.tcsetattr(slave, termios.TCSANOW, attrs)
+                                locked_attrs = termios.tcgetattr(slave)
+                            elif kind == "ux-unlock":
+                                assert termios.tcgetattr(slave) == locked_attrs
+                                os.close(slave)
+                                slave = None
+                            elif kind == "ux-unplug":
+                                os.close(master)
+                                master = None
+                                if slave is not None:
+                                    os.close(slave)
+                                    slave = None
+                            elif "marker" in event:
+                                marker = event["marker"].encode()
+                                peer = second_master if kind == "ux-replugged" else master
+                                ready = select.select([peer], [], [], .3)[0]
+                                received = wire(peer, .05) if ready else b""
+                                assert received == marker, (kind, received.hex())
+                                os.write(peer, marker + b"\r\n")
+                            else:
+                                raise AssertionError(kind)
+                            (run_dir / kind).touch()
                         if event["case"].startswith("geometry-write-"):
                             os.write(master, b"\x1b[999;999H\x1b[6n\x1b[2J\x1b[H" + b"A" * 100 + b"\rB\x1b[6n")
                             response = wire(master, 0.3)
@@ -116,6 +166,18 @@ def main():
                                 slave = None
                             (run_dir / event["case"]).touch()
                             line = json.dumps(event)
+                        if event["case"] in ("external-after-tab", "external-after-window"):
+                            fd = os.open(device, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+                            try:
+                                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                tty.setraw(fd)
+                                os.write(fd, b"external")
+                                assert wire(master, .12) == b"external"
+                                os.write(master, b"device")
+                                assert select.select([fd], [], [], 1)[0] and os.read(fd, 64) == b"device"
+                            finally:
+                                os.close(fd)
+                            (run_dir / event["case"]).touch()
                         if event["case"] == "profile-before-attach":
                             os.write(master, b"COPORT-LOGIN\r\n")
                         if event["case"] == "profile-open":
@@ -143,7 +205,9 @@ def main():
                     assert process.wait(timeout=5) == 0
                 finally:
                     if process.poll() is None:
-                        process.kill()
+                        # Python owns the PTYs and temp directory. Also release the
+                        # packaged descendants if a wire assertion aborts the driver.
+                        os.killpg(process.pid, signal.SIGKILL)
                         process.wait()
             return
         with tempfile.TemporaryDirectory(prefix="coport-m1-") as directory:
@@ -157,7 +221,7 @@ def main():
                 os.write(second_master, b"OLD-OUTPUT\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07")
             run(args.electron, root, device, alias, os.ttyname(second_slave), second_master, scenario)
     finally:
-        for fd in (master, slave, second_master, second_slave):
+        for fd in (master, slave, second_master, second_slave, attach_master, attach_slave):
             if fd is not None:
                 os.close(fd)
 

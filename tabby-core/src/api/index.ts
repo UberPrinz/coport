@@ -8,7 +8,17 @@ export { ConfigProvider } from './configProvider'
 export { HotkeyProvider, HotkeyDescription, Hotkey } from './hotkeyProvider'
 export { Theme, TerminalColorScheme } from './theme'
 export { TabContextMenuItemProvider } from './tabContextMenuProvider'
-export { SelectorOption } from './selector'
+export { SelectorOption, SelectorShowOptions } from './selector'
+export {
+    SerialBlacklistProfileLike,
+    canonicalSerialPort,
+    serialProfileIdForPort,
+    serialBlacklistAliases,
+    getProfileBlacklistIds,
+    isProfileBlacklistedInList,
+    addProfileToBlacklist,
+    removeProfileFromBlacklist,
+} from './serialBlacklist'
 export { CLIHandler, CLIEvent } from './cli'
 export { PlatformService, ClipboardContent, MessageBoxResult, MessageBoxOptions, FileDownload, FileUpload, FileTransfer, HTMLFileUpload, FileUploadOptions, DirectoryUpload, DirectoryDownload, PlatformTheme } from './platform'
 export { MenuItemOptions } from './menu'

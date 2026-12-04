@@ -1,5 +1,17 @@
 h3.mb-3(translate) Shell
 
+.form-line
+    .header
+        .title(translate) Open folder in terminal
+        .description(translate) Default placement when opening a folder from Finder, quick open, or the tab bar
+    select.form-control(
+        [(ngModel)]='directoryOpenMode',
+        data-coport-setting='directory-open-mode'
+    )
+        option(value='smart', translate) Smart split (right of Serial/ADB)
+        option(value='new-tab', translate) Always new tab
+        option(value='split-right', translate) Always split right
+
 .form-line(*ngIf='isConPTYAvailable')
     .header
         .title(translate) Use bundled ConPTY

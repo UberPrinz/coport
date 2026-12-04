@@ -1,6 +1,6 @@
 import * as glasstron from 'glasstron'
-import { Subject, Observable, debounceTime } from 'rxjs'
-import { BrowserWindow, app, ipcMain, Rectangle, Menu, screen, BrowserWindowConstructorOptions, TouchBar, nativeImage, WebContents, nativeTheme } from 'electron'
+import { Subject, Observable, debounceTime, firstValueFrom, merge } from 'rxjs'
+import { BrowserWindow, app, ipcMain, Rectangle, Menu, screen, BrowserWindowConstructorOptions, TouchBar, nativeImage, WebContents, nativeTheme, type IpcMainEvent } from 'electron'
 import ElectronConfig = require('electron-config')
 import { enable as enableRemote } from '@electron/remote/main'
 import * as path from 'path'
@@ -11,6 +11,7 @@ import type { Application } from './app'
 import { parseArgs } from './cli'
 import { parseTabbyURL, isTabbyURL } from './urlHandler'
 import { isWindowsBuild } from './windows'
+import { acceptsExternalOpen } from './coport/openPathQueue'
 
 
 export interface WindowOptions {
@@ -38,6 +39,10 @@ export class Window {
     private windowConfig: ElectronConfig
     private windowBounds?: Rectangle
     private closing = false
+    private closeApproved = false
+    private closeRequested = new Subject<void>()
+    private nextCliDelivery = 0
+    private cliDeliveries = new Map<number, (handled: boolean) => void>()
     private lastVibrancy: { enabled: boolean, type?: string } | null = null
     private disableVibrancyWhileDragging = false
     private touchBarControl: any
@@ -46,6 +51,7 @@ export class Window {
 
     get visible$ (): Observable<boolean> { return this.visible }
     get closed$ (): Observable<void> { return this.closed }
+    get isClosing (): boolean { return this.closing }
 
     // eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
     constructor (private application: Application, private configStore: any, _options?: WindowOptions) {
@@ -168,14 +174,33 @@ export class Window {
         // coport: Updates are managed outside the application.
 
         this.ready = new Promise(resolve => {
-            const listener = event => {
-                if (event.sender === this.window?.webContents) {
-                    ipcMain.removeListener('app:ready', listener as any)
+            const onReady = (event: IpcMainEvent) => {
+                if (event.sender === this.webContents) {
+                    ipcMain.removeListener('app:ready', onReady)
                     resolve()
                 }
             }
-            ipcMain.on('app:ready', listener)
+            ipcMain.on('app:ready', onReady)
+            this.closed$.subscribe(() => {
+                ipcMain.removeListener('app:ready', onReady)
+                resolve()
+            })
         })
+
+        this.webContents.ipc.on('cli:handled', (event, id: number) => {
+            if (event.senderFrame === this.webContents.mainFrame) {
+                this.cliDeliveries.get(id)?.(true)
+            }
+        })
+        this.webContents.on('render-process-gone', () => {
+            if (this.cliDeliveries.size) {
+                this.window?.destroy()
+            }
+        })
+    }
+
+    waitForReadyOrClosing (): Promise<void> {
+        return firstValueFrom(merge(this.ready, this.closeRequested))
     }
 
     makeMain (): void {
@@ -243,7 +268,7 @@ export class Window {
     }
 
     isDestroyed (): boolean {
-        return !this.window || this.window.isDestroyed()
+        return !this.window || this.window.isDestroyed() || this.webContents.isDestroyed()
     }
 
     isFocused (): boolean {
@@ -278,32 +303,59 @@ export class Window {
     }
 
     async show (): Promise<void> {
-        if (!this.window) {
+        const window = this.window
+        if (!window) {
             return
-        }        await this.enableDockedWindowStyles(this.isDockedOnTop())
-        this.window.show()
-        this.window.focus()
+        }
+        await this.enableDockedWindowStyles(this.isDockedOnTop())
+        if (!window.isDestroyed()) {
+            window.show()
+            window.focus()
+        }
     }
 
     async present (): Promise<void> {
-        if (!this.window) {
+        const window = this.window
+        if (!window) {
             return
         }
         await this.show()
-        this.window.moveTop()
+        if (!window.isDestroyed()) {
+            window.moveTop()
+        }
     }
 
-    passCliArguments (argv: string[], cwd: string, secondInstance: boolean): void {
+    async tryPassCliArguments (argv: string[], cwd: string, secondInstance: boolean): Promise<{ parsed: any } | undefined> {
+        const window = this.window
+        if (!window || !acceptsExternalOpen(this)) {
+            return undefined
+        }
         const urlArg = argv.find(arg => isTabbyURL(arg))
-        if (urlArg) {
-            this.send('cli', parseTabbyURL(urlArg, cwd), cwd, secondInstance)
-        } else {
-            this.send('cli', parseArgs(argv, cwd), cwd, secondInstance)
+        const parsed = urlArg ? parseTabbyURL(urlArg) : parseArgs(argv, cwd, app.getVersion())
+        // Wait for directory handlers before an ordinary close can tear down their renderer.
+        const id = parsed?._?.[0] === 'open' ? this.nextCliDelivery++ : undefined
+        const handled = id === undefined ? undefined : new Promise<boolean>(resolve => {
+            this.cliDeliveries.set(id, resolve)
+        })
+        try {
+            window.webContents.send('cli', parsed, cwd, secondInstance, id)
+            if (handled && !await handled) {
+                return undefined
+            }
+            return { parsed }
+        } finally {
+            if (id !== undefined) {
+                this.cliDeliveries.delete(id)
+                if (this.closing && !this.cliDeliveries.size && !this.isDestroyed()) {
+                    this.send('host:window-close-request')
+                }
+            }
         }
     }
 
     private async enableDockedWindowStyles (enabled: boolean) {
-        if (!this.window) {
+        const window = this.window
+        if (!window) {
             return
         }
         if (process.platform === 'darwin') {
@@ -312,26 +364,29 @@ export class Window {
                     app.dock?.hide()
                     this.dockHidden = true
                 }
-                this.window.setAlwaysOnTop(true, 'screen-saver', 1)
-                if (!this.window.isVisibleOnAllWorkspaces()) {
-                    this.window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+                window.setAlwaysOnTop(true, 'screen-saver', 1)
+                if (!window.isVisibleOnAllWorkspaces()) {
+                    window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
                 }
-                if (this.window.fullScreenable) {
-                    this.window.setFullScreenable(false)
+                if (window.fullScreenable) {
+                    window.setFullScreenable(false)
                 }
             } else {
                 if (this.dockHidden) {
                     await app.dock?.show()
                     this.dockHidden = false
                 }
-                if (this.window.isAlwaysOnTop()) {
-                    this.window.setAlwaysOnTop(false)
+                if (window.isDestroyed()) {
+                    return
                 }
-                if (this.window.isVisibleOnAllWorkspaces()) {
-                    this.window.setVisibleOnAllWorkspaces(false)
+                if (window.isAlwaysOnTop()) {
+                    window.setAlwaysOnTop(false)
                 }
-                if (!this.window.fullScreenable) {
-                    this.window.setFullScreenable(true)
+                if (window.isVisibleOnAllWorkspaces()) {
+                    window.setVisibleOnAllWorkspaces(false)
+                }
+                if (!window.fullScreenable) {
+                    window.setFullScreenable(true)
                 }
             }
         }
@@ -367,9 +422,15 @@ export class Window {
         this.window.on('unmaximize', () => this.send('host:window-unmaximized'))
 
         this.window.on('close', event => {
-            if (!this.closing) {
+            if (!this.closeApproved) {
                 event.preventDefault()
-                this.send('host:window-close-request')
+                if (!this.closing) {
+                    this.closing = true
+                    this.closeRequested.next()
+                    if (!this.cliDeliveries.size) {
+                        this.send('host:window-close-request')
+                    }
+                }
                 return
             }
             this.windowConfig.set('windowBoundaries', this.windowBounds)
@@ -462,9 +523,14 @@ export class Window {
         })
 
         // coport: Keep a cancelled quit from affecting a later ordinary close.
-        this.on('window-close-cancelled', () => this.application.cancelQuitRequest())
+        this.on('window-close-cancelled', () => {
+            this.closing = false
+            this.application.cancelQuitRequest()
+        })
         this.on('window-close', () => {
             this.closing = true
+            this.closeApproved = true
+            this.closeRequested.next()
             this.window?.close()
         })
 
@@ -530,6 +596,10 @@ export class Window {
 
     private destroy () {
         this.window = undefined
+        for (const resolve of this.cliDeliveries.values()) {
+            resolve(false)
+        }
+        this.closeRequested.complete()
         this.closed.next()
         this.visible.complete()
         this.closed.complete()

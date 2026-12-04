@@ -2,13 +2,14 @@
 import { marker as _ } from '@biesbjerg/ngx-translate-extract-marker'
 import * as yaml from 'js-yaml'
 import { debounce } from 'utils-decorators/dist/esm/debounce/debounce'
-import { Component, Inject, Input, HostBinding, Injector } from '@angular/core'
+import { Component, ElementRef, Inject, Input, HostBinding, Injector, NgZone, ViewChild } from '@angular/core'
 import {
     ConfigService,
     BaseTabComponent,
     HostAppService,
     Platform,
     HomeBaseService,
+    NotificationsService,
     PlatformService,
     HostWindowService,
     AppService,
@@ -33,9 +34,14 @@ export class SettingsTabComponent extends BaseTabComponent {
     configDefaults: any
     configFile: string
     isShellIntegrationInstalled = false
+    updatingShellIntegration = false
     showConfigDefaults = false
     allLanguages = LocaleService.allLanguages
     @HostBinding('class.pad-window-controls') padWindowControls = false
+    @ViewChild('shellIntegrationCheckbox') shellIntegrationCheckbox?: ElementRef<HTMLInputElement>
+    private shellIntegrationSyncSeq = 0
+    private pendingShellIntegrationRefresh = false
+    private isDestroyed = false
 
     constructor (
         public config: ConfigService,
@@ -45,12 +51,14 @@ export class SettingsTabComponent extends BaseTabComponent {
         public platform: PlatformService,
         public locale: LocaleService,
         private app: AppService,
+        private notifications: NotificationsService,
+        private zone: NgZone,
         @Inject(SettingsTabProvider) public settingsProviders: SettingsTabProvider[],
-        translate: TranslateService,
+        private translate: TranslateService,
         injector: Injector,
     ) {
         super(injector)
-        this.setTitle(translate.instant(_('Settings')))
+        this.setTitle(this.translate.instant(_('Settings')))
         this.settingsProviders = config.enabledServices(this.settingsProviders)
         this.settingsProviders = this.settingsProviders.filter(x => !!x.getComponentType())
         this.settingsProviders.sort((a, b) => a.weight - b.weight + a.title.localeCompare(b.title))
@@ -64,24 +72,107 @@ export class SettingsTabComponent extends BaseTabComponent {
         }
 
         this.subscribeUntilDestroyed(config.changed$, onConfigChange)
+        this.subscribeUntilDestroyed(this.platform.shellIntegrationChanged$, () => {
+            void this.refreshShellIntegrationState()
+        })
         onConfigChange()
     }
 
     async ngOnInit () {
-        this.isShellIntegrationInstalled = await this.platform.isShellIntegrationInstalled()
+        await this.refreshShellIntegrationState()
     }
 
-    async toggleShellIntegration () {
-        if (!this.isShellIntegrationInstalled) {
-            await this.platform.installShellIntegration()
-        } else {
-            await this.platform.uninstallShellIntegration()
+    async toggleShellIntegration (checkbox: HTMLInputElement) {
+        if (this.updatingShellIntegration) {
+            return
         }
-        this.isShellIntegrationInstalled = await this.platform.isShellIntegrationInstalled()
+        this.updatingShellIntegration = true
+        this.pendingShellIntegrationRefresh = false
+        ++this.shellIntegrationSyncSeq
+        const targetInstalled = checkbox.checked
+        try {
+            if (targetInstalled) {
+                await this.platform.installShellIntegration()
+            } else {
+                await this.platform.uninstallShellIntegration()
+            }
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error)
+            this.notifications.error(
+                this.translate.instant(_('Failed to update shell integration')),
+                detail,
+            )
+        } finally {
+            let installed = this.isShellIntegrationInstalled
+            try {
+                installed = await this.platform.isShellIntegrationInstalled()
+            } catch {
+                // Keep previous state only if reading disk status also fails.
+            }
+            ++this.shellIntegrationSyncSeq
+            if (!this.isTabDestroyed()) {
+                this.zone.run(() => {
+                    this.isShellIntegrationInstalled = installed
+                    checkbox.checked = installed
+                    this.updatingShellIntegration = false
+                })
+                if (this.consumePendingShellIntegrationRefresh()) {
+                    void this.refreshShellIntegrationState()
+                }
+            }
+        }
     }
 
     ngOnDestroy () {
+        this.isDestroyed = true
         this.config.save()
+        super.ngOnDestroy()
+    }
+
+    private isTabDestroyed (): boolean {
+        return this.isDestroyed
+    }
+
+    private consumePendingShellIntegrationRefresh (): boolean {
+        if (!this.pendingShellIntegrationRefresh) {
+            return false
+        }
+        this.pendingShellIntegrationRefresh = false
+        return true
+    }
+
+    private isShellIntegrationRefreshStale (seq: number): boolean {
+        return this.isDestroyed || seq !== this.shellIntegrationSyncSeq || this.updatingShellIntegration
+    }
+
+    private async refreshShellIntegrationState (): Promise<void> {
+        if (this.isDestroyed) {
+            return
+        }
+        if (this.updatingShellIntegration) {
+            this.pendingShellIntegrationRefresh = true
+            return
+        }
+        const seq = ++this.shellIntegrationSyncSeq
+        try {
+            const installed = await this.platform.isShellIntegrationInstalled()
+            if (this.isShellIntegrationRefreshStale(seq)) {
+                return
+            }
+            this.applyShellIntegrationState(installed)
+        } catch {
+            // Keep current UI state when status probe fails.
+        }
+    }
+
+    private applyShellIntegrationState (installed: boolean, checkbox?: HTMLInputElement): void {
+        this.zone.run(() => {
+            this.isShellIntegrationInstalled = installed
+            const targetCheckbox = checkbox ?? this.shellIntegrationCheckbox?.nativeElement
+            if (targetCheckbox) {
+                targetCheckbox.checked = installed
+            }
+        })
     }
 
     restartApp () {

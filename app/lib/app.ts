@@ -12,6 +12,9 @@ import { Window, WindowOptions } from './window'
 import { pluginManager } from './pluginManager'
 import { PTYManager } from './pty'
 import { logMainError } from './errors'
+import { acceptsExternalOpen, deliverToOpenWindow } from './coport/openPathQueue'
+
+type ExternalOpenSource = 'open-file' | 'second-instance'
 
 export class Application {
     private tray?: Tray
@@ -36,6 +39,18 @@ export class Application {
         ipcMain.handle('app:save-config', async (event, config) => {
             await saveConfig(config)
             this.broadcastExcept('host:config-change', event.sender, config)
+        })
+
+        ipcMain.on('coport-shell-integration:notify-changed', event => {
+            const sender = this.windows.find(window => !window.isDestroyed() && window.webContents === event.sender)
+            if (!sender || event.senderFrame !== sender.webContents.mainFrame) {
+                return
+            }
+            for (const window of this.windows) {
+                if (!window.isDestroyed()) {
+                    window.send('coport-shell-integration:changed')
+                }
+            }
         })
 
         ipcMain.on('app:register-global-hotkey', (_event, specs) => {
@@ -119,7 +134,7 @@ export class Application {
         screen.on('display-removed', () => this.broadcast('host:displays-changed'))
     }
 
-    async newWindow (options?: WindowOptions): Promise<Window> {
+    private createWindow (options?: WindowOptions): Window {
         const window = new Window(this, this.configStore, options)
         this.windows.push(window)
         if (this.windows.length === 1) {
@@ -142,8 +157,23 @@ export class Application {
         if (process.platform === 'darwin') {
             this.setupMenu()
         }
+        return window
+    }
+
+    async newWindow (options?: WindowOptions): Promise<Window> {
+        const window = this.createWindow(options)
         await window.ready
         return window
+    }
+
+    private selectOpenWindow (options?: WindowOptions): Window {
+        const live = this.windows.filter(acceptsExternalOpen)
+        // Register a newly created window synchronously so concurrent callers can share it.
+        return live.find(window => window.isFocused()) ?? live.at(-1) ?? this.createWindow(options)
+    }
+
+    ensureWindowReady (options?: WindowOptions): Promise<Window> {
+        return deliverToOpenWindow(() => this.selectOpenWindow(options), window => window)
     }
 
     onGlobalHotkey (): void {
@@ -162,12 +192,6 @@ export class Application {
             for (const window of this.windows) {
                 window.present()
             }
-        }
-    }
-
-    presentAllWindows (): void {
-        for (const window of this.windows) {
-            window.present()
         }
     }
 
@@ -291,12 +315,31 @@ export class Application {
         }
     }
 
-    async handleSecondInstance (argv: string[], cwd: string): Promise<void> {
-        if (!this.windows.length) {
-            await this.newWindow()
+    async handleSecondInstance (argv: string[], cwd: string, source: ExternalOpenSource = 'second-instance'): Promise<void> {
+        await this.dispatchCliArguments(argv, cwd, true, source)
+    }
+
+    async dispatchCliArguments (
+        argv: string[],
+        cwd: string,
+        secondInstance: boolean,
+        source?: ExternalOpenSource,
+        options?: WindowOptions,
+    ): Promise<void> {
+        const { parsed } = await deliverToOpenWindow(() => this.selectOpenWindow(options), async window => {
+            if (source) {
+                await window.present()
+            }
+            const delivery = await window.tryPassCliArguments(argv, cwd, secondInstance)
+            if (delivery && !source) {
+                window.focus()
+            }
+            return delivery
+        })
+        if (source) {
+            const paths: string[] = parsed?._?.[0] === 'open' && parsed.directory !== undefined ? [parsed.directory].flat() : []
+            console.info('coport: external open dispatched', { source, rawCount: paths.length })
         }
-        this.presentAllWindows()
-        this.windows[this.windows.length - 1].passCliArguments(argv, cwd, true)
     }
 
     private setupMenu () {

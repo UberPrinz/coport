@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, w
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { installCoportWorkflows, refreshCoportWorkflowServices } from '../../tabby-electron/src/utils/coportWorkflows.ts'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const lsregister = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
@@ -18,6 +19,7 @@ Options:
   --skip-build       Skip build and install from existing build output
   --from <path>      Install an existing Coport.app bundle (implies --skip-build, keeps source)
   --dest <path>      Destination .app path (default: /Applications/Coport.app)
+  --skip-shell-integration  Leave Finder Quick Actions alone
   --keep-dist-app    Keep staged Coport.app inside the build output directory
   --force-quit       Force-kill Coport processes under --dest if graceful quit times out
   -h, --help         Show this help message
@@ -30,6 +32,7 @@ function parseArgs (argv) {
         from: null,
         dest: '/Applications/Coport.app',
         keepDistApp: false,
+        skipShellIntegration: false,
         forceQuit: false,
     }
     for (let i = 0; i < argv.length; i += 1) {
@@ -39,6 +42,8 @@ function parseArgs (argv) {
             process.exit(0)
         } else if (arg === '--skip-build') {
             options.skipBuild = true
+        } else if (arg === '--skip-shell-integration') {
+            options.skipShellIntegration = true
         } else if (arg === '--keep-dist-app') {
             options.keepDistApp = true
         } else if (arg === '--force-quit') {
@@ -226,7 +231,7 @@ function atomicInstall (sourceApp, destApp) {
     }
 }
 
-function main () {
+async function main () {
     if (process.platform !== 'darwin') {
         throw new Error('scripts/coport/install-macos.mjs only supports macOS.')
     }
@@ -269,14 +274,22 @@ function main () {
         registerLaunchServices('-u', sourceApp)
         rmSync(sourceApp, { recursive: true, force: true })
     }
+    let quickActions = []
     if (shouldRegisterDest(destApp)) {
         registerLaunchServices('-f', destApp)
+        if (!options.skipShellIntegration) {
+            quickActions = installCoportWorkflows(destApp, join(homedir(), 'Library', 'Services'))
+            await refreshCoportWorkflowServices()
+        }
     }
 
     console.log('')
     console.log(`Installed Coport ${installed.version} (${installed.bundleId})`)
     console.log(`  App:        ${destApp}`)
     console.log(`  coport-mcp: ${installed.shimPath}`)
+    for (const workflow of quickActions) {
+        console.log(`  Quick Action: ${workflow}`)
+    }
     if (!options.from && existsSync(buildOutput)) {
         const archives = readdirSync(buildOutput)
             .filter(name => name.endsWith('.dmg') || name.endsWith('.zip'))
@@ -288,4 +301,4 @@ function main () {
     }
 }
 
-main()
+await main()

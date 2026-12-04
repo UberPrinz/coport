@@ -1,21 +1,109 @@
 terminal-toolbar([tab]='this')
-    i.fas.fa-xs.fa-circle.text-success.me-2(*ngIf='session && session.open')
-    i.fas.fa-xs.fa-circle.text-danger.me-2(*ngIf='!session || !session.open')
-    strong {{profile.options.port}} ({{profile.options.baudrate}})
+    .serial-target-group
+        i.fas.fa-xs.fa-circle.text-success.serial-status-dot(
+            *ngIf='session && session.open',
+            [title]='statusTooltip'
+        )
+        i.fas.fa-xs.fa-circle.text-warning.serial-status-dot.serial-dot-pulse(
+            *ngIf='!session?.open && isWaitingState',
+            [title]='statusTooltip'
+        )
+        i.fas.fa-xs.fa-circle.text-warning.serial-status-dot(
+            *ngIf='!session?.open && !isWaitingState && isPausedState',
+            [title]='statusTooltip'
+        )
+        i.fas.fa-xs.fa-circle.text-danger.serial-status-dot(
+            *ngIf='!session?.open && !isWaitingState && !isPausedState',
+            [title]='statusTooltip'
+        )
 
-    .me-auto
+        button.btn.btn-sm.btn-link.serial-port-btn(
+            type='button',
+            [disabled]='hostApp.platform === Platform.Web',
+            [title]='profile.options.port || "Select serial port"',
+            data-serial-action='port',
+            (click)='changePort()'
+        )
+            span.serial-port-label {{profile.options.port || 'Select port'}}
 
-    button.btn.btn-sm.btn-link.me-3((click)='changeBaudRate()', *ngIf='session && session.open && hostApp.platform !== Platform.Web')
-        span(translate) Change baud rate
+        button.btn.btn-sm.btn-link.serial-baud-btn(
+            type='button',
+            [disabled]='hostApp.platform === Platform.Web',
+            title='Change baud rate',
+            data-serial-action='baudrate',
+            (click)='changeBaudRate()'
+        )
+            strong {{profile.options.baudrate || '—'}}
 
-    button.btn.btn-sm.btn-link.me-2((click)='disconnect()', *ngIf='session?.canDisconnect')
-        i.fas.fa-times
-        span(translate) Disconnect
+    .serial-actions-group
+        button.btn.btn-sm.btn-link.serial-action-btn(
+            type='button',
+            (click)='disconnect()',
+            *ngIf='session?.canDisconnect'
+        )
+            i.fas.fa-times.me-1
+            span(translate) Disconnect
 
-    button.btn.btn-sm.btn-link((click)='reconnect()', *ngIf='session && session.open')
-        i.fas.fa-redo
-        span(translate) Reconnect
+        button.btn.btn-sm.btn-link.serial-action-btn(
+            type='button',
+            (click)='reconnect()',
+            *ngIf='session && session.open'
+        )
+            i.fas.fa-redo.me-1
+            span(translate) Reconnect
 
-    button.btn.btn-sm.btn-link((click)='reconnect()', *ngIf='!session?.canDisconnect')
-        i.fas.fa-plug
-        span(translate) Connect
+        button.btn.btn-sm.btn-link.serial-action-btn(
+            type='button',
+            data-serial-action='pause',
+            (click)='pauseReconnect()',
+            *ngIf='!session?.canDisconnect && isWaitingState'
+        )
+            i.fas.fa-pause.me-1
+            span 暂停
+
+        button.btn.btn-sm.btn-link.serial-action-btn(
+            type='button',
+            data-serial-action='resume',
+            (click)='resumeReconnect()',
+            *ngIf='!session?.canDisconnect && isPausedState'
+        )
+            i.fas.fa-play.me-1
+            span 恢复等待
+
+        button.btn.btn-sm.btn-link.serial-action-btn(
+            type='button',
+            data-serial-action='retry',
+            (click)='retryNow()',
+            *ngIf='!session?.canDisconnect && (isWaitingState || isPausedState)'
+        )
+            i.fas.fa-redo.me-1
+            span 立即重试
+
+        button.btn.btn-sm.btn-link.serial-action-btn(
+            type='button',
+            data-serial-action='connect',
+            (click)='reconnect()',
+            *ngIf='!session?.canDisconnect && !isWaitingState && !isPausedState'
+        )
+            i.fas.fa-plug.me-1
+            span(translate) Connect
+
+.serial-conflict-bar(
+    *ngIf="reconnectState === 'conflict' && reconnectSnapshot.active && reconnectSnapshot.conflict"
+)
+    .serial-conflict-info
+        i.fas.fa-exclamation-triangle.text-warning.me-2
+        span.serial-conflict-text
+            | 参数冲突：{{reconnectSnapshot.active.port}} 当前为 {{conflictParamsSummary}}
+            ng-container(*ngIf='conflictHolderSummary') （{{conflictHolderSummary}}）
+    .serial-conflict-actions
+        button.btn.btn-sm.btn-primary(
+            type='button',
+            data-serial-action='conflict-attach',
+            (click)='attachWithActiveConfig()'
+        ) 按当前参数接回
+        button.btn.btn-sm.btn-outline-warning(
+            type='button',
+            data-serial-action='conflict-replace',
+            (click)='replaceActiveSession()'
+        ) 断开旧会话并用新参数重连

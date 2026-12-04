@@ -25,18 +25,23 @@ process.setSourceMapsEnabled(true)
 import './sentry'
 import './lru'
 import { parseArgs } from './cli'
+import { isTabbyURL } from './urlHandler'
 import { Application } from './app'
 import electronDebug from 'electron-debug'
 import { loadConfig } from './config'
 // coport: Serial state belongs to the main process and survives renderer teardown.
 import { SessionManager } from './coport/sessionManager'
+import { SerialSettingsStore } from './coport/serialSettingsStore'
 import { installSerialIpc } from './coport/serialIpc'
 import { McpHost } from './coport/mcpHost'
 import { AdbService } from './coport/adbService'
 import { installAdbIpc } from './coport/adbIpc'
 import { installFilePanelStateIpc } from './coport/filePanelStateIpc'
 
-const argv = parseArgs(process.argv, process.cwd())
+import { installLocalDirectoryIpc } from './coport/localDirectoryIpc'
+import { createOpenDirectoryArgv, createOpenFileBatcher, createPendingOpenPaths } from './coport/openPathQueue'
+
+const argv = parseArgs(process.argv, process.cwd(), app.getVersion())
 
 // eslint-disable-next-line @typescript-eslint/init-declarations
 let configStore: any
@@ -104,42 +109,26 @@ if (argv.d) {
     })
 }
 
-app.on('activate', async () => {
-    if (quitting || !app.isReady()) {
-        return
-    }
-    if (!application.hasWindows()) {
-        application.newWindow()
-    } else {
-        application.focus()
-    }
-})
+const pendingOpenPaths = createPendingOpenPaths()
+let initialCliDispatched = false
+let finishStartup: (() => void) | undefined = undefined
+const startupComplete = new Promise<void>(done => { finishStartup = done })
 
-// Handle URL scheme on macOS
-app.on('open-url', async (event, url) => {
-    event.preventDefault()
-    console.log('Received open-url event:', url)
-    if (!application.hasWindows()) {
-        process.argv.push(url)
-    } else {
-        await app.whenReady()
-        application.handleSecondInstance([url], process.cwd())
+const openFiles = createOpenFileBatcher(paths => {
+    if (!initialCliDispatched) {
+        pendingOpenPaths.append(paths)
+    } else if (!quitting) {
+        void startupComplete.then(() => {
+            if (!quitting) {
+                return application.handleSecondInstance(createOpenDirectoryArgv(paths), process.cwd(), 'open-file')
+            }
+            return undefined
+        })
+            .catch(error => logMainError('Could not open files', error))
     }
 })
 
-app.on('second-instance', async (_event, newArgv, cwd) => {
-    // coport: A shim launch must not reveal any windows.
-    if (!quitting && !newArgv.includes('--coport-background')) {
-        application.handleSecondInstance(newArgv, cwd)
-    }
-})
-
-if (!app.requestSingleInstanceLock()) {
-    app.quit()
-    app.exit(0)
-}
-
-app.on('ready', async () => {
+async function start (): Promise<void> {
     if (process.platform === 'darwin') {
         app.dock?.setMenu(Menu.buildFromTemplate([
             {
@@ -153,19 +142,37 @@ app.on('ready', async () => {
 
     try {
         application.init()
-        installSerialIpc(serial)
+        installSerialIpc(serial, new SerialSettingsStore(join(app.getPath('userData'), 'coport-serial-settings.json')))
         stopAdbTransfers = installAdbIpc(adb)
         installFilePanelStateIpc()
+        installLocalDirectoryIpc(isolatedDir)
         await mcp?.start()
         console.log('coport: ready')
+        const cwd = process.cwd()
         if (background) {
+            await openFiles.whenIdle()
+            const { initialPaths } = pendingOpenPaths.take(false)
+            initialCliDispatched = true
+            if (initialPaths.length) {
+                void application.handleSecondInstance(createOpenDirectoryArgv(initialPaths), cwd, 'open-file')
+                    .catch(error => logMainError('Could not open files', error))
+            }
             return
         }
 
-        const window = await application.newWindow({ hidden: argv.hidden })
-        await window.ready
-        window.passCliArguments(process.argv, process.cwd(), false)
-        window.focus()
+        const options = { hidden: argv.hidden }
+        await application.ensureWindowReady(options)
+        await openFiles.whenIdle()
+        const { initialPaths, followUpPaths } = pendingOpenPaths.take(!!argv._.length || process.argv.some(isTabbyURL))
+        initialCliDispatched = true
+        if (initialPaths.length) {
+            await application.dispatchCliArguments(createOpenDirectoryArgv(initialPaths), cwd, false, 'open-file', options)
+        } else {
+            await application.dispatchCliArguments(process.argv, cwd, false, undefined, options)
+        }
+        if (followUpPaths.length) {
+            await application.dispatchCliArguments(createOpenDirectoryArgv(followUpPaths), cwd, true, 'open-file', options)
+        }
     } catch (err) {
         await mcp?.stop()
         logMainError('Failed to start Coport', err)
@@ -174,4 +181,55 @@ app.on('ready', async () => {
         }
         app.exit(1)
     }
+}
+
+app.once('ready', () => {
+    void start().finally(finishStartup)
 })
+
+app.on('open-file', (event, filePath) => {
+    event.preventDefault()
+    if (!quitting) {
+        openFiles.enqueue(filePath)
+    }
+})
+
+app.on('activate', async () => {
+    if (!app.isReady() || (!initialCliDispatched && !background)) {
+        return
+    }
+    await startupComplete
+    await openFiles.whenIdle()
+    if (!quitting) {
+        const window = await application.ensureWindowReady()
+        await window.present()
+    }
+})
+
+// Handle URL scheme on macOS.
+app.on('open-url', async (event, url) => {
+    event.preventDefault()
+    if (!initialCliDispatched && !background && !application.hasWindows()) {
+        process.argv.push(url)
+    } else {
+        await startupComplete
+        if (!quitting) {
+            await application.handleSecondInstance([url], process.cwd())
+        }
+    }
+})
+
+app.on('second-instance', async (_event, newArgv, cwd) => {
+    // coport: A shim launch must not reveal any windows.
+    if (!newArgv.includes('--coport-background')) {
+        await startupComplete
+        if (!quitting) {
+            await application.handleSecondInstance(newArgv, cwd)
+        }
+    }
+})
+
+if (!app.requestSingleInstanceLock()) {
+    app.quit()
+    app.exit(0)
+}
