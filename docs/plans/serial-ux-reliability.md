@@ -29,7 +29,7 @@ MVP 覆盖：M1 + M2 + M3 共同构成完整首期范围。
 | M2 · MVP（前端交互与重连控制） | 完成零 DOM `serialReconnect.ts`（500/1000 ms、暂停、按键不入队）及单测、WCH 排序与黑名单 `devtty`/`devcu` 兼容、`Recent` 参数保留、`SelectorModalComponent` 原地刷新、`Alt-K` 专用串口选择器、串口工具栏全状态切口/改速/窄分屏适配及冲突就地接回/替换卡片 | 方案「交互过程」「状态机」；验收矩阵：S1 列表与黑名单、S3 冲突 UI、S4/S5 重连控制器单测、S6 记忆应用与 Recent、S7 工具栏与 `Alt-K` | agy（独立上下文，默认模型） | M1 commit 已落地，主进程 IPC 契约就绪 | `serialReconnect.test.ts`、`serial-profiles.test.mjs`、`yarn run build:typings`、`yarn run lint`、`yarn run build` 与 `check-upstream-diff.mjs` 通过并提交 M2 commit（不做中间审查） |
 | M3 · MVP（跨端仿真验收与全量收尾） | 更新并扩展 `scripts/coport/smoke.mjs`、`coport_serial.py`、`serial-core.cjs` 覆盖纯引用计数（无 MCP 释放 + 有 MCP 保活）、冲突两按钮、离线/掉线/忙等待与 500/1000 ms 节奏、≥30 s 稳态、16 台上限、窄分屏工具栏与 `Alt-K` 刷新；执行 1 次全量 L0–L3（含签名打包、全套 sim 与既有回归）并记录交付证据 | 验收矩阵全部 L0–L2 行（含全部 `[重测·收尾]` 与既有回归） | Codex（`--model gpt-6.2-astra`） | M2 commit 已落地 | 全部 L0–L2（含 `[重测·收尾]`）与签名/白名单门禁通过，提交 M3 commit 并写齐 `docs/delivery/serial-ux-reliability.md`，交回编排方触发唯一一次统一独立代码审查 |
 
-### 当前里程碑：M1 · 主进程与原生层
+### M1 执行范围与交接
 
 - 执行边界：仅改动主进程/原生层（`app/lib/coport/*`、`app/lib/index.ts`）、对应主进程单测/夹具（`scripts/coport/sim/build-fixtures.mjs`、`serial-arbitration.test.cjs`、`mcp-peer-uid.test.cjs`）及 `docs/coport/upstream-changes.md` 白名单登记；**不改动**前端 Angular 组件（留给 M2 agy），保持现有渲染器在 M2 落地前对 `coport-serial:ensure` / `detach` / `update-baudrate` 的兼容调用不崩溃。
 - 设计与验收就绪：方案 `docs/specs/serial-ux-reliability.md` 已定版，无未决项或阻塞预研。
@@ -37,14 +37,14 @@ MVP 覆盖：M1 + M2 + M3 共同构成完整首期范围。
 
 | 仓库 / 现有工作区 | 当前任务与责任 | 里程碑起始提交 / 功能分支 / 最终目标分支 | 对端 / 环境依赖 |
 |---|---|---|---|
-| `/Users/shenyue/project/coport-tabby` | 实现 M1 主进程原生扩展、纯引用计数、参数持久化、IPC 扩展与 M1 定向测试 | `883ed281` / `feat/serial-ux-reliability` / `main` | macOS arm64 本机 `clang`、Node 22、Electron 43 |
+| `/Users/shenyue/project/coport-tabby` | 实现 M1 主进程原生扩展、纯引用计数、参数持久化、IPC 扩展与 M1 定向测试 | `a769282a` / `feat/serial-ux-reliability` / `main` | macOS arm64 本机 `clang`、Node 22、Electron 43 |
 
 ## 当前进展与问题
 
 | 里程碑 | 当前状态与实际结果 | 起止 commit / 证据 / 交付记录 / 汇总 MR | 下一动作与负责方 |
 |---|---|---|---|
-| M1 | 待启动 | 起点 `883ed281`；交付记录待建 `docs/delivery/serial-ux-reliability.md` | 派 Codex（`--model gpt-6.2-astra`）交付 M1 |
-| M2 | 待 M1 完成 | — | M1 提交后派 agy 交付 M2 |
+| M1 | 主进程与原生层定向验收通过 | `a769282a..5c840b52`，见[交付记录](../delivery/serial-ux-reliability.md) | 交接 M2 |
+| M2 | 已具备启动条件 | — | M1 提交后派 agy 交付 M2 |
 | M3 | 待 M2 完成 | — | M2 提交后派 Codex（`--model gpt-6.2-astra`）交付 M3 全量联调与验证 |
 
-MVP 进展：工程交付尚未开始（M1 待启动）；目标环境自动化验收与 L4 真机验收待 M3 及统一审查后执行。
+MVP 进展：M1 已通过阶段验证，M2 前端待实施；目标环境自动化验收与 L4 真机验收待 M3 及统一审查后执行。
