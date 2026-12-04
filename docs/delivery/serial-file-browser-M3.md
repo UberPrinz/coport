@@ -1,6 +1,6 @@
 # 串口文件浏览器 M3 交付记录
 
-当前状态：R1/R2 审查与修复收敛，最终隔离签名包已通过定向回归，待 G3 真机验收。被测代码为 `9644436e90fc952ac779ce6cc6da986e68613b41`。
+M0–M3、R1/R2 和 G3 已通过。基于 `origin/main`（`4920e6ca`）重建签名包并完成全量自动化回归，已就绪进入 G4 汇总 PR 与 CI。
 
 2026-12-04，R1 修复轮次覆盖 F1–F11。以下指标来自 R1-Fix-C 的 macOS arm64 隔离签名包、115200 限速 PTY 和 921600 实机（FTDI `/dev/cu.usbserial-A45P861Z`，8N1，无流控）。
 
@@ -122,3 +122,35 @@ G3 使用 `dist/coport-serial-fs/mac-arm64/Coport.app`（macOS arm64，ad-hoc，
 2. 在可写的测试目录，从 Finder 拖入一个文件，待进度完成后再下载到另一个本地目录。面板应显示新文件，两份文件打开后内容一致。回到终端敲一条命令，应能立即看到结果，屏幕上没有文件传输编码。
 3. 拖入一个大于 5 MiB 的文件，在确认框查看大小和预计耗时，先取消，再重试并选择继续。取消后目录保持原样，继续后能看到传输进度。下载这个大文件时也应先看到确认框。
 4. 关闭文件面板，在串口运行 `top`，再点 **Files**。应看到忙碌或未就绪提示，`top` 仍正常运行。按 `q` 退出后点重试，应恢复浏览。
+
+## G3 真机验收通过
+
+用户确认上述 L4 清单 4/4 通过，涵盖持续日志下浏览与过滤、拖放收发后终端可用、大文件确认及取消、前台运行 `top` 时保持忙碌且退出后重试成功。人工验收使用 `dist/coport-serial-fs/mac-arm64/Coport.app`，CDHash 为 `5a284d3c06988a44baf25d45bb6a3f1cbcf14305`。原被测代码 `9644436e` 和交付记录 `0e6edb71`，rebase 后分别为 `ee25b4a8`、`1d757362`。
+
+## Rebase 到 origin/main（4920e6ca）后全量回归
+
+M0–M3 对应 `1c13c2c5`、`3c5c0b4b`、`072c8ac8`、`e74a60a3`。R1 对应 `0e4cc384`、`2e719dba`、`b1984bd0`。R2 对应 `9c333b46`、`ee25b4a8`、`1d757362`。本轮在 `1783f7c4033226612a24e5eb04250c81f2036c0b` 接入五组主进程 CI 测试，保留 360 px 工具栏的按钮顺序、可见范围和宽度断言。
+
+按 R1-Fix-C 配置重建 Electron 原生依赖、Coport 原生组件、14 个插件 typings 和所有模块。使用缓存 Yarn Classic 预打包，并用本机 Electron 发行包生成 arm64 ad-hoc 签名应用。13 个桌面插件的 `dist/index.js` 对应本轮编译输出，生产依赖清单与预打包目录逐字节一致。应用 deep/strict 和内置 `coport-mcp` strict 验签均退出 0。新包 CDHash 为 `1ceff9ab80adbeac28ec28d4382356b27bc4d195`。
+
+下表的 `APP="$PWD/dist/coport-serial-fs/mac-arm64/Coport.app"`。每次执行的原始输出和 `results.jsonl` 保存在工作区 `dist/m3-gates/post-rebase/`。
+
+| 门禁 | 命令 | 退出码 | 秒 | 实测结果 |
+|---:|---|---:|---:|---|
+| 1 | `node scripts/coport/sim/build-fixtures.mjs` | 0 | 2.27 | 夹具构建通过 |
+| 2 | `node --test scripts/coport/sim/serial-arbitration.test.cjs scripts/coport/sim/mcp-peer-uid.test.cjs scripts/coport/sim/serial-fs-protocol.test.cjs scripts/coport/sim/serial-fs-demux.test.cjs scripts/coport/sim/serial-fs-mcp.test.cjs` | 0 | 30.46 | 43/43，仲裁、对端 UID、板端协议、分流、MCP 共存 |
+| 3 | `npm run test:ssh-term` | 0 | 0.73 | 50/50 |
+| 4 | `npm run test:unit` | 0 | 0.86 | 41/41，含 serialFileBackend.test.ts 和 serialReconnect.test.ts |
+| 5 | `node --experimental-strip-types --test scripts/coport/sim/serial-profiles.test.mjs scripts/coport/sim/local-folder-shell.test.mjs tabby-local/test/localDirectoryQuickOpen.test.ts` | 0 | 0.90 | 27/27，含 localDirectoryQuickOpen 的 11 项 |
+| 6 | `python3 -B scripts/coport/sim/wire_test.py "$APP"` | 0 | 15.65 | 6 个 MCP 工具、Swift 字段一致，断开后写入 0 次 |
+| 7 | `python3 -B scripts/coport/sim/coport_shells.py "$APP"` | 0 | 24.88 | SSH、ADB、本地 shell 和串口同窗，文件面板收发及重连通过 |
+| 8 | `python3 -B scripts/coport/sim/serial_exec.py "$APP" all` | 0 | 55.32 | 239 项检查通过，使用私有 PTY 与 /bin/sh |
+| 9 | `node scripts/coport/sim/coport_serial_fs.mjs "$APP" --scenario browse,fallback,filter,coexist,env-intact,probe,busy,deferred-input,transfer,cancel,degrade,fault,disconnect,restart --rate 11520` | 0 | 266.74 | 14/14，断开与重启通过，20 次释放，0 次控制中断 |
+| 10 | `node scripts/coport/sim/serial_ux.mjs "$APP"` | 0 | 0.04 | 直接调用仅加载模块。另以 PR #5 的实际入口执行工具栏与重连，见下文 |
+| 11 | `node scripts/coport/sim/local_folder_shell.mjs "$APP"` | 0 | 33.30 | PR #4 打包交互，Finder、目录快开、拖放、跨窗口同步与降级通过 |
+| 12 | `./node_modules/.bin/eslint --ext ts */src */lib` | 0 | 15.92 | 0 错误，0 警告 |
+| 13 | `node scripts/coport/check-upstream-diff.mjs` | 0 | 0.09 | 204 个上游差异路径已登记 |
+
+第 10 项的完整交互驱动为 `python3 -B scripts/coport/sim/coport_serial.py "$APP" --serial-ux`，耗时 59.20 s，退出 0。已连接状态的 360 px 工具栏内可见 Files、Disconnect、Reconnect，私有 PTY 拔插后恢复通信，保留滚屏历史。
+
+本次重放覆盖模拟串口。沿用 R1-Fix-C 的 921600 实机和 115200 限速 PTY 吞吐、延迟及完整性结果。rebase 后的板端协议、脚本和帧分流实现与原被测代码逐字节一致，具体数值与环境见上文验收结果。

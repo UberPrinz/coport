@@ -1,6 +1,6 @@
 # 串口文件浏览器交付计划
 
-- 方案与基线：[docs/specs/serial-file-browser.md](../specs/serial-file-browser.md)（定版，随功能分支首个文档提交入库）；目标基线 `origin/main`（`19e81edc`）。
+- 方案与基线：[docs/specs/serial-file-browser.md](../specs/serial-file-browser.md)（定版，随功能分支首个文档提交入库）；原始基线 `19e81edc`，交付分支已 rebase 到 `origin/main`（`4920e6ca`）。
 - 目标与现状：在 CoPort 串口标签页接入与 ADB 一致的共享文件面板，实现零板端预装、后台持续日志不停机、终端画面静默共存以及 921600 高速双向文件传输。现状：`origin/main` 已有主进程共享串口（`SerialHub`/`SerialExec`/`HeadlessTerminal`）与共享 `sftp-panel`（`FileBackend` + `FilePanelStateCoordinator`），缺少串口线路租约、前置控制台分流、板端临时子 Shell 文件通道及 `tabby-serial` 面板接入。
 - 约束：面向 macOS arm64；真机验证设备为 FTDI `/dev/cu.usbserial-A45P861Z`（921600 8N1 `-crtscts`，Buildroot Linux 6.1.83 aarch64，BusyBox 1.35.0 ash）；本机无 Docker/BusyBox，精简工具降级在 L2 垫片和 L3 实机受限环境中覆盖；同仓串行交接，写工作区期间不并行写。
 - 确认与授权：G1 已确认全部 SFB-1 ~ SFB-8 即为首期 MVP，并明确执行路由（非前端与独立审查用 `codex` `gpt-6.2-astra`，前端用 `antigravity` 默认模型）；G2 已裁决方案 A（线路租约 + 前置分流 + 临时子 Shell）、租约期 4 KiB 人工暂存回放及 P1/P2 预研授权。M0（P1/P2）已在实机全项准出，按 `/dev-flow` 连续推进 M1–M3 直至统一独立审查、G3 真机验收与 G4 汇总 PR 就绪（不合并、不指派 reviewer）。
@@ -48,9 +48,10 @@ MVP 由 **M1、M2、M3** 共同构成；**M0** 为已完成的前置预研，不
 
 | 里程碑 | 当前状态与实际结果 | 起止 commit／证据／交付记录／汇总 MR | 下一动作与负责方 |
 |---|---|---|---|
-| M0 | 已完成准出：P1（50 轮 0 B 泄漏、438/438 与 436/436 完整透传、环境 4/4 一致、看门狗 10.32 s、`/etc` 51.9 ms、`/usr/bin` 364.2 ms）与 P2（随机下载 61.23 / 文本下载 217.09 / 随机原始上传 76.70 KiB/s、0% 重传、零 `0x03` 取消 ≤ 0.83 s）全部 PASS | 证据：[docs/delivery/serial-file-browser-pre-research.md](../delivery/serial-file-browser-pre-research.md)、探针 [scripts/coport/probe/serial_fs_poc.py](../../scripts/coport/probe/serial_fs_poc.py) | 随定版 spec 与 plan 一起提交基线 commit |
-| M1 | 已交付主进程租约、分流、板端协议、文件引擎与 IPC，定向 L0/L1、webpack、ESLint 与白名单通过 | 起点 `2b76432d`，终点 `11b225ed`（[M1 交付记录](../delivery/serial-file-browser-M1.md)） | 已交接 M2 完成 |
-| M2 | 已交付渲染端共享文件面板接入、`serial:shared` 全局作用域、`SerialFileBackend`、> 5 MB 预确认与工具栏租约提示，typings、webpack、ESLint、定向 L0 与白名单通过 | 起点 `11b225ed`，终点为首次加入 [M2 交付记录](../delivery/serial-file-browser-M2.md) 的提交 | 编排方交接 M3 给 `codex`（`gpt-6.2-astra`） |
-| M3 | R1/R2 审查与修复收敛，待 G3 真机验收。R1 全量复验覆盖 L2 15 项、L3 9 项。R2 核验关闭 F1–F11，随后修复新增的 2 项 P1 和 2 项 P2 | 首轮 `2565f761`，R1 收尾 `506c4a8a`，R2 后端 `6b982f43`、前端及被测代码 `9644436e`。最终签名包、定向回归与操作清单见 [M3 交付记录](../delivery/serial-file-browser-M3.md) | 用户按 G3 清单在参考板上验收 |
-
-G3 通过后由编排方推进 G4 汇总 PR 与 CI。
+| M0 | **通过**，已完成准出：P1（50 轮 0 B 泄漏、438/438 与 436/436 完整透传、环境 4/4 一致、看门狗 10.32 s、`/etc` 51.9 ms、`/usr/bin` 364.2 ms）与 P2（随机下载 61.23 / 文本下载 217.09 / 随机原始上传 76.70 KiB/s、0% 重传、零 `0x03` 取消 ≤ 0.83 s）全部 PASS | 证据：[docs/delivery/serial-file-browser-pre-research.md](../delivery/serial-file-browser-pre-research.md)、探针 [scripts/coport/probe/serial_fs_poc.py](../../scripts/coport/probe/serial_fs_poc.py) | 已随定版方案提交 `1c13c2c5` |
+| M1 | **通过**，已交付主进程租约、分流、板端协议、文件引擎与 IPC，定向 L0/L1、webpack、ESLint 与白名单通过 | 起点 `1c13c2c5`，终点 `3c5c0b4b`（[M1 交付记录](../delivery/serial-file-browser-M1.md)） | 已交接 M2 完成 |
+| M2 | **通过**，已交付渲染端共享文件面板接入、`serial:shared` 全局作用域、`SerialFileBackend`、> 5 MB 预确认与工具栏租约提示，typings、webpack、ESLint、定向 L0 与白名单通过 | 起点 `3c5c0b4b`，终点 `072c8ac8`，见 [M2 交付记录](../delivery/serial-file-browser-M2.md)  | 已交接 M3 |
+| M3 | **通过**，含限速 PTY 全场景、921600 参考板和四种终端回归 | 首轮 `e74a60a3`，全量证据见 [M3 交付记录](../delivery/serial-file-browser-M3.md) | 已完成 |
+| R1 / R2 | **通过**，R1 的 11 个问题全部关闭，R2 新增的 2 项 P1 与 2 项 P2 已修复并回归 | R1 收尾 `b1984bd0`，R2 收尾 `1d757362` | 已完成两轮审查 |
+| G3 | **通过**，用户确认 L4 真机操作清单 4/4 通过 | [真机验收记录](../delivery/serial-file-browser-M3.md#g3-真机验收通过) | 已完成 |
+| G4 | 已就绪，分支基于 `4920e6ca` 完成重建及 13 项本地门禁，含 PR #4 和 #5 打包交互 | [rebase 后全量回归](../delivery/serial-file-browser-M3.md#rebase-到-originmain4920e6ca后全量回归) | 创建汇总 PR，跟踪 Lint 与 macOS-Build |
