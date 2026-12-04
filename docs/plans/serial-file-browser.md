@@ -51,6 +51,6 @@ MVP 由 **M1、M2、M3** 共同构成；**M0** 为已完成的前置预研，不
 | M0 | 已完成准出：P1（50 轮 0 B 泄漏、438/438 与 436/436 完整透传、环境 4/4 一致、看门狗 10.32 s、`/etc` 51.9 ms、`/usr/bin` 364.2 ms）与 P2（随机下载 61.23 / 文本下载 217.09 / 随机原始上传 76.70 KiB/s、0% 重传、零 `0x03` 取消 ≤ 0.83 s）全部 PASS | 证据：[docs/delivery/serial-file-browser-pre-research.md](../delivery/serial-file-browser-pre-research.md)、探针 [scripts/coport/probe/serial_fs_poc.py](../../scripts/coport/probe/serial_fs_poc.py) | 随定版 spec 与 plan 一起提交基线 commit |
 | M1 | 已交付主进程租约、分流、板端协议、文件引擎与 IPC，定向 L0/L1、webpack、ESLint 与白名单通过 | 起点 `2b76432d`，终点 `11b225ed`（[M1 交付记录](../delivery/serial-file-browser-M1.md)） | 已交接 M2 完成 |
 | M2 | 已交付渲染端共享文件面板接入、`serial:shared` 全局作用域、`SerialFileBackend`、> 5 MB 预确认与工具栏租约提示，typings、webpack、ESLint、定向 L0 与白名单通过 | 起点 `11b225ed`，终点为首次加入 [M2 交付记录](../delivery/serial-file-browser-M2.md) 的提交 | 编排方交接 M3 给 `codex`（`gpt-6.2-astra`） |
-| M3 | 首轮隔离验收完成；R1-Fix-A/B/C 已修复 F1–F11 并复验 L2 15 项、实机 L3 9 项。921600 随机下载 57.43、上传 74.80、4.207× 日志下载 246.05 KiB/s | 首轮 `2565f761`，R1 后端 `90b0a4ae`、前端 `3306046c`；R1-Fix-C 测量及命令见 [M3 交付记录](../delivery/serial-file-browser-M3.md) | 编排方执行 R2 增量核验，随后进行 G3 |
+| M3 | R1/R2 审查与修复收敛，待 G3 真机验收。R1 全量复验覆盖 L2 15 项、L3 9 项。R2 核验关闭 F1–F11，随后修复新增的 2 项 P1 和 2 项 P2 | 首轮 `2565f761`，R1 收尾 `506c4a8a`，R2 后端 `6b982f43`、前端及被测代码 `9644436e`。最终签名包、定向回归与操作清单见 [M3 交付记录](../delivery/serial-file-browser-M3.md) | 用户按 G3 清单在参考板上验收 |
 
-MVP 功能开发与 L0–L3 收尾验证已完成。待统一独立审查、G3 真机人工验收及 G4 汇总 PR。
+G3 通过后由编排方推进 G4 汇总 PR 与 CI。

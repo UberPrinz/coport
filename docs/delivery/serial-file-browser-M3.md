@@ -1,5 +1,7 @@
 # 串口文件浏览器 M3 交付记录
 
+当前状态：R1/R2 审查与修复收敛，最终隔离签名包已通过定向回归，待 G3 真机验收。被测代码为 `9644436e90fc952ac779ce6cc6da986e68613b41`。
+
 2026-12-04，R1 修复轮次覆盖 F1–F11。以下指标来自 R1-Fix-C 的 macOS arm64 隔离签名包、115200 限速 PTY 和 921600 实机（FTDI `/dev/cu.usbserial-A45P861Z`，8N1，无流控）。
 
 分支为 `UberPrinz/serial_file_browser`，目标为 `main`。M3 首轮提交为 `2565f761`。通过 `git log -1 --format=%H --fixed-strings --grep="完成 R1-Fix-C 吞吐"` 可取得本次复验提交。工作区 `dist/m3-gates/r1-fix-c/` 保留各次运行日志与退出码，`final/` 保留最终 L2、wire 与 SSH/ADB 运行。
@@ -85,6 +87,34 @@ node scripts/coport/sim/coport_serial_fs.mjs "$APP" \
   --device /dev/cu.usbserial-A45P861Z --baud 921600 \
   --scenario coexist,env-intact,probe,busy,deferred-input,transfer,cancel,degrade,bench
 ```
+
+## R2 增量核验与定向修复
+
+R2 增量核验确认上表 F1–F11 的原审查场景全部关闭，同时发现 2 项 P1、2 项 P2 回归。按用户裁决 A 完成以下修复，以受影响的自动化回归作为进入 G3 的依据。
+
+| 级别 | 用户可见问题 | 修复提交与定向证据 |
+|---|---|---|
+| P1 | 大文件上传在整文件校验期间提前锁定取消 | `6b982f43` 拆出可取消的 `verify` 并保留直接 `finish` 兼容路径。`9644436e` 在校验返回且再次确认未取消后才锁定提交。前端单测覆盖校验中取消、校验返回时取消、校验失败与提交期间取消。 |
+| P1 | 目录下载先遇到指向同级真实目录的软链时，会漏下真实目录 | `9644436e` 改为按当前分支祖先链判环。串口顺序遍历与 SSH/ADB 风格并行遍历单测均核对别名和真实目录完整下载，并验证回指祖先的环会停止。 |
+| P2 | 普通无环目录超过 64 层时下载静默截断 | `9644436e` 移除深度截断。两种遍历模式均核对第 70 层文件。 |
+| P2 | 精简设备缺少 `readlink` 时，`ls` 降级列表丢失普通软链 | `6b982f43` 修复软链条目处理。协议测试覆盖缺少 `readlink` 的列表，打包回归另行覆盖缺少 `stat` 时的目录收发。 |
+
+### R2-Fix-C 签名包与回归证据
+
+G3 使用 `dist/coport-serial-fs/mac-arm64/Coport.app`（macOS arm64，ad-hoc，CDHash `5a284d3c06988a44baf25d45bb6a3f1cbcf14305`）。沿用上文 R1-Fix-C 构建命令、缓存 Yarn Classic 和隔离输出配置。包内含 13 个桌面插件，已核对串口及 SSH 插件打包后的 `dist/index.js` 与本轮编译输出逐字节一致。每项命令、退出码和耗时见工作区 `dist/m3-gates/r2-fix-c/results.jsonl`，同目录保留各项日志。
+
+| 命令或门禁 | 退出码 | 实测结果 |
+|---|---:|---|
+| `build-native.mjs`、14 个插件 typings、`build-modules.mjs`、`prepackage-plugins.mjs` | 各 0 | 依次为 1.68、8.94、23.71、3.11 s |
+| `build-macos.mjs`、`codesign --verify --deep --strict "$APP"` | 各 0 | 构建 37.71 s，严格验签 0.17 s |
+| `build-fixtures.mjs`、五个主进程定向测试文件（同上表） | 各 0 | 夹具 2.62 s，测试 32/32，30.42 s |
+| `npm run test:ssh-term`、`npm run test:unit` | 各 0 | 分别为 50/50、32/32，0.61、0.67 s |
+| `python3 -B scripts/coport/sim/wire_test.py "$APP"` | 0 | 12.44 s，6 个 MCP 工具、Swift 字段兼容、断线后零写入 |
+| `python3 -B scripts/coport/sim/coport_shells.py "$APP"` | 0 | 20.43 s，四种终端同窗及 SSH/ADB 面板回归 |
+| `node scripts/coport/sim/coport_serial_fs.mjs "$APP" --scenario transfer,cancel,degrade` | 0 | 3/3，10.40 s。文件与嵌套目录往返哈希一致，覆盖面板上传校验后提交、直接 finish 兼容路径及 ls 降级。取消上传 318 ms、下载 321 ms，原文件内容保留。 |
+| `./node_modules/.bin/eslint --ext ts */src */lib`、`node scripts/coport/check-upstream-diff.mjs` | 各 0 | 13.82、0.08 s；上游差异检查通过，150 个登记路径 |
+
+本轮沿用 R1-Fix-C 的 115200／921600 吞吐测量，R2 两个修复提交保留原线协议与分片参数。
 
 ## G3（L4）真机人工操作清单
 
