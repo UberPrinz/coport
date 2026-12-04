@@ -79,40 +79,54 @@ interface ListedPort {
     locationId?: string
 }
 
-let scanning: Promise<ListedPort[]> | undefined = undefined
-export function listSerialPorts (): Promise<ListedPort[]> {
-    if (scanning) {
-        return scanning
+async function scanSerialPorts (): Promise<ListedPort[]> {
+    const ports: ListedPort[] = await require('serialport').SerialPort.binding.list()
+    if (process.platform !== 'darwin') {
+        return ports.map(p => ({ ...p, canonicalPath: p.path }))
     }
-    const scan = async () => {
-        const ports: ListedPort[] = await require('serialport').SerialPort.binding.list()
-        if (process.platform !== 'darwin') {
-            return ports.map(p => ({ ...p, canonicalPath: p.path }))
+    const found = new Map<string, ListedPort>()
+    await Promise.all(ports.map(async port => {
+        const path = canonicalDarwinPort(port.path)
+        if (!path.startsWith('/dev/cu.') || !await access(path).then(() => true, () => false)) {
+            return
         }
-        const found = new Map<string, ListedPort>()
-        await Promise.all(ports.map(async port => {
-            const path = canonicalDarwinPort(port.path)
-            if (!path.startsWith('/dev/cu.') || !await access(path).then(() => true, () => false)) {
-                return
-            }
-            found.set(path, { ...port, path, canonicalPath: path })
-        }))
-        for (const name of await readdir('/dev')) {
-            const path = '/dev/' + name
-            if (name.startsWith('cu.') && !found.has(path)) {
-                found.set(path, { path, canonicalPath: path })
-            }
+        found.set(path, { ...port, path, canonicalPath: path })
+    }))
+    for (const name of await readdir('/dev')) {
+        const path = '/dev/' + name
+        if (name.startsWith('cu.') && !found.has(path)) {
+            found.set(path, { path, canonicalPath: path })
         }
-        return [...found.values()]
+    }
+    return [...found.values()]
+}
+
+interface ScanWaiter {
+    resolve: (ports: ListedPort[]) => void
+    reject: (error: unknown) => void
+}
+
+// Keep one physical scan alive until it settles. Timed-out callers can leave
+// independently, including when a driver never completes the underlying scan.
+let activeScanWaiters: Set<ScanWaiter> | undefined = undefined
+export function listSerialPorts (timeoutMs = 3000): Promise<ListedPort[]> {
+    const waiters = activeScanWaiters ?? new Set<ScanWaiter>()
+    if (!activeScanWaiters) {
+        activeScanWaiters = waiters
+        void scanSerialPorts().finally(() => { activeScanWaiters = undefined }).then(
+            ports => waiters.forEach(waiter => waiter.resolve(ports)),
+            error => waiters.forEach(waiter => waiter.reject(error)),
+        )
     }
     let timer: ReturnType<typeof setTimeout> | undefined = undefined
-    scanning = Promise.race([scan(), new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new SerialFailure('timeout', 'Serial scan timed out')), 3000)
-    })]).finally(() => {
-        clearTimeout(timer)
-        scanning = undefined
-    })
-    return scanning
+    return new Promise<ListedPort[]>((resolve, reject) => {
+        const waiter = { resolve, reject }
+        waiters.add(waiter)
+        timer = setTimeout(() => {
+            waiters.delete(waiter)
+            reject(new SerialFailure('timeout', 'Serial scan timed out'))
+        }, timeoutMs)
+    }).finally(() => clearTimeout(timer))
 }
 
 export async function openDevice (path: string, identity: bigint, config: SerialConfig): Promise<SerialDevice> {

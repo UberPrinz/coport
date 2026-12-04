@@ -391,6 +391,20 @@ test('concurrent Darwin scans share one list, preserve metadata and supplement d
     ])
 })
 
+test('refresh after a caller timeout joins the still-running physical scan', async t => {
+    const compiled = require('node:module').createRequire(require.resolve('../../../dist/coport-m1/compiled/serialDevice.js'))
+    const binding = compiled('serialport').SerialPort.binding
+    const scan = Promise.withResolvers()
+    const list = t.mock.method(binding, 'list', () => scan.promise)
+    await assert.rejects(listSerialPorts(10), failingWith('timeout'))
+    const refresh = listSerialPorts()
+    assert.equal(list.mock.callCount(), 1)
+    scan.resolve([])
+    assert.ok(Array.isArray(await refresh))
+    await listSerialPorts()
+    assert.equal(list.mock.callCount(), 2)
+})
+
 const config = { port: '/dev/cu.first', baudrate: 115200 }
 function devices (beforeOpen = async () => {}) {
     const closed = []
@@ -428,6 +442,68 @@ test('UI and MCP holders release only their own reference and disconnect forces 
     await next.release()
     assert.equal(closed.length, 3)
     assert.deepEqual(manager.listSessions(), [])
+})
+
+test('baud changes block human, MCP and urgent writes through native completion', async () => {
+    let writable, watchingWrites
+    let nativeUpdate
+    const writes = []
+    const manager = new SessionManager(async () => ({
+        queuedReadBytes: () => 0,
+        onReady: (_, onWritable) => { writable = onWritable },
+        watch: (_, write) => { watchingWrites = write },
+        write: (data, offset) => { writes.push(data.subarray(offset).toString()); return data.length - offset },
+        setBaudRate: () => { nativeUpdate = Promise.withResolvers(); return nativeUpdate.promise },
+        close: async () => {},
+    }), 3000, async path => ({ path, identity: 1n }))
+    const client = new McpConnection(manager)
+    try {
+        const result = await client.call('open_serial', { path: config.port })
+        const session = manager.get(result.session_id.toLowerCase())
+        session.hub.enqueue(bytes('queued\r'), 'human')
+        const blocked = session.changeBaudRate(38400)
+        assert.equal(watchingWrites, false)
+        writable() // A previously armed writable callback can arrive after the gate closes.
+        assert.deepEqual(writes, [])
+        await assert.rejects(blocked, failingWith('busy'))
+        assert.equal(watchingWrites, true)
+        writable()
+        assert.deepEqual(writes.splice(0), ['queued\r'])
+
+        for (const fail of [false, true]) {
+            const changing = session.changeBaudRate(fail ? 19200 : 57600)
+            await Promise.resolve()
+            const pending = nativeUpdate
+            assert.ok(pending)
+            assert.throws(() => session.hub.enqueue(bytes('human'), 'human'), failingWith('busy'))
+            const { error } = await client.call('write_serial', { data: 'mcp' })
+            assert.equal(error.code, 'busy')
+            assert.equal(error.retryable, true)
+            assert.throws(() => session.hub.enqueueUrgent(bytes('\x03')), failingWith('busy'))
+            session.queueReply(bytes('reply'))
+            writable()
+            assert.equal(watchingWrites, false)
+            assert.deepEqual(writes, [])
+            if (fail) {
+                pending.reject(new Error('rate rejected'))
+                await assert.rejects(changing, failingWith('invalid_argument'))
+            } else {
+                pending.resolve()
+                assert.equal((await changing).baudrate, 57600)
+            }
+            nativeUpdate = undefined
+            assert.equal(watchingWrites, true)
+            writable()
+            assert.deepEqual(writes.splice(0), ['reply'])
+        }
+        assert.equal(session.hub.enqueue(bytes('ok\r'), 'human'), 3)
+        writable()
+        assert.deepEqual(writes, ['ok\r'])
+    } finally {
+        nativeUpdate?.resolve()
+        client.close()
+        await manager.shutdown()
+    }
 })
 
 test('replacement guards both revision and generation inside the device queue', async () => {

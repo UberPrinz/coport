@@ -258,7 +258,7 @@ stateDiagram-v2
     WaitingBusy --> Paused: 点击暂停自动等待
     Paused --> WaitingDevice: 恢复等待 (原因为离线/掉线，立即重试)
     Paused --> WaitingBusy: 恢复等待 (原因为占用，立即重试)
-    Paused --> Connecting: 按任意键 / 点立即重试 (单次尝试，失败回到 Paused)
+    Paused --> Connecting: 按任意键 / 点立即重试 (单次尝试，仍离线或占用回到 Paused，config_conflict 进入 Conflict 展示接回和替换按钮)
     Conflict --> Connecting: 按当前参数接回 / 断开旧会话并替换 / 切口
     Disconnected --> Connecting: 按任意键 / 点 Connect / 改波特率或切口
     WaitingDevice --> Disconnected: 显式断开 / 停止等待

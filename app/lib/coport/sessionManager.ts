@@ -140,7 +140,7 @@ export class SerialSession extends EventEmitter {
             this.hub.enqueue(data, 'terminal')
             return true
         } catch (error) {
-            if (error.code === 'queue_full') {
+            if (error.code === 'queue_full' || error.code === 'busy') {
                 return false
             }
             if (error.code !== 'channel_lost') {
@@ -334,6 +334,8 @@ export class SerialSession extends EventEmitter {
     ): Promise<{ baudrate: number, configRevision: number, persisted: boolean }> {
         const next = serialConfig({ ...this.config, baudrate })
         const previous = this.settingsUpdate
+        this.hub.writesPaused = true
+        this.watch()
         const update = (async () => {
             await previous?.catch(() => undefined)
             if (!this.hub.connected) {
@@ -365,6 +367,9 @@ export class SerialSession extends EventEmitter {
         } finally {
             if (this.settingsUpdate === update) {
                 this.settingsUpdate = undefined
+                this.hub.writesPaused = false
+                this.flushReplies()
+                this.watch()
             }
         }
     }
