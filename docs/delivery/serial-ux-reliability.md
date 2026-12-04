@@ -159,3 +159,13 @@ export BUNDLE="$PWD/dist/coport-serial-ux/mac-arm64/Coport.app"
 S7 的 Paused 态额外使用真实左右分屏。在串口旁通过目录打开命令建立本地终端，720 px 内容区内串口工具栏宽 360 px。端口、速率、恢复和立即重试按钮的矩形均在各自按钮组及工具栏边界内。通过该工具栏切换至 38400，再从暂停态选择第二个在线 PTY 并确认已连接。
 
 本轮全部自动化验证通过。硬件线速及 FTDI/CH340 实机收发仍属 G3；提交与签名包交由编排方进行唯一一轮 R2 增量关闭核验。
+
+## 统一独立审查收敛记录（R1 + R2）
+
+- **R1 首审（Codex `gpt-6.2-astra`，独立干净只读上下文）**：审查范围 `883ed281..2dc8592b`，报告见本地忽略目录 `dist/coport-serial-ux/r1-review-report.md`。检出 P0 1 项、P1 2 项、常规 P2 10 项、边缘 P2 0 项、P3 0 项。经三批串行修复（`48aea665` 主进程/状态图、`3da1091d` 前端 10 项、`f272b254` 打包仿真回归与全量 20 组复测）后进入 R2。
+- **R2 增量关闭核验（Codex `gpt-6.2-astra`，独立干净只读上下文）**：审查范围 `2dc8592b..f272b254`（`7eef7025` 仅更新交付记录），报告见本地忽略目录 `dist/coport-serial-ux/r2-review-report.md`。
+  - **R1 原场景关闭结果**：13/13 全部关闭（残余 P0 = 0、P1 = 0）。
+  - **R2 增量新增 2 项 P2（按 2 轮审查硬刹车规则并入 G3 交用户拍板）**：
+    1. `[P2][用户体验]` 从旧 `/dev/tty.*` 保存配置打开当前离线设备时，在等待态工具栏端口按钮标题与文案直接读取原始 `profile.options.port` 显示 `/dev/tty.*`（连上后会被 `canonicalPath` 转为 `/dev/cu.*`），涉及 `tabby-serial/src/components/serialTab.component.pug`。
+    2. `[P2][用户体验]` 当用户手写 `config.yaml` 为 `type: serial` 配置指定非 `serial:` 前缀的自定义 ID（如 `id: bench-uart`）时，`tabby-core/src/api/serialBlacklist.ts` 的 `serialBlacklistAliases` 会将其转成 `serial:port-bench-uart`，导致设置页隐藏判定与取消隐藏失效（内置串口 `serial:port-devcu-*` / `serial:port-devtty-*` 及 UI 创建的 `serial:custom:...` 不受影响）。
+- **审查结论与下一节点**：R1 + R2 共 2 轮审查已完成，残余 P0 = 0、P1 = 0；停止自动审查循环，将上述 2 项 P2 与 L4 真机体验项一并提交用户进入 **G3 真机验收**（被测提交 `f272b25418da1554d93f0efd9600fb247a1cbd01`，签名包 `dist/coport-serial-ux/mac-arm64/Coport.app`，CDHash `5cb799a07bd68be8be60c915ac55f6243c451e17`）。
