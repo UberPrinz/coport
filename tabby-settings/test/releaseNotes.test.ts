@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { parseReleasesResponse } from '../src/utils/releaseNotes.ts'
+import { applyReleasesPageOutcome, parseReleasesResponse } from '../src/utils/releaseNotes.ts'
 
 describe('parseReleasesResponse', () => {
     it('returns ok for 200 with a non-empty array and falls back missing name/body', () => {
@@ -54,5 +54,66 @@ describe('parseReleasesResponse', () => {
         assert.deepEqual(parseReleasesResponse(200, null), { kind: 'error', errorClass: 'parse' })
         assert.deepEqual(parseReleasesResponse(200, 'not-an-array'), { kind: 'error', errorClass: 'parse' })
         assert.deepEqual(parseReleasesResponse(200, [null]), { kind: 'error', errorClass: 'parse' })
+    })
+})
+
+describe('applyReleasesPageOutcome', () => {
+    const initial = {
+        releases: [] as Array<{ name: string, version: string }>,
+        lastPage: 0,
+        hasMore: true,
+        emptyState: false,
+        errorState: false,
+    }
+
+    it('sets emptyState only on an empty first page and stops pagination cleanly on empty subsequent pages', () => {
+        const emptyFirst = applyReleasesPageOutcome(initial, 1, { kind: 'empty' })
+        assert.deepEqual(emptyFirst, {
+            releases: [],
+            lastPage: 0,
+            hasMore: false,
+            emptyState: true,
+            errorState: false,
+        })
+
+        const page1 = applyReleasesPageOutcome(initial, 1, {
+            kind: 'ok',
+            releases: [{ name: 'Coport 0.1.0', version: 'v0.1.0' }],
+        })
+        const emptySecond = applyReleasesPageOutcome(page1, 2, { kind: 'empty' })
+        assert.deepEqual(emptySecond, {
+            releases: [{ name: 'Coport 0.1.0', version: 'v0.1.0' }],
+            lastPage: 1,
+            hasMore: false,
+            emptyState: false,
+            errorState: false,
+        })
+    })
+
+    it('preserves loaded releases and surfaces errorState when a subsequent page fails', () => {
+        const page1 = applyReleasesPageOutcome(initial, 1, {
+            kind: 'ok',
+            releases: [{ name: 'Coport 0.1.0', version: 'v0.1.0' }],
+        })
+
+        for (const errorClass of ['http', 'parse', 'network'] as const) {
+            const failedPage2 = applyReleasesPageOutcome(page1, 2, { kind: 'error', errorClass })
+            assert.deepEqual(failedPage2, {
+                releases: [{ name: 'Coport 0.1.0', version: 'v0.1.0' }],
+                lastPage: 1,
+                hasMore: false,
+                emptyState: false,
+                errorState: true,
+            })
+        }
+
+        const failedPage1 = applyReleasesPageOutcome(initial, 1, { kind: 'error', errorClass: 'http' })
+        assert.deepEqual(failedPage1, {
+            releases: [],
+            lastPage: 0,
+            hasMore: false,
+            emptyState: false,
+            errorState: true,
+        })
     })
 })

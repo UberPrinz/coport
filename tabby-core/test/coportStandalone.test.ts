@@ -171,6 +171,7 @@ describe('HomeBaseService', () => {
 
             assert.equal(service.appVersion, '0.1.0')
             assert.equal(service.mixpanel, null)
+            assert.equal(service.mixpanel?.track?.('x'), undefined)
             assert.equal(storage.getItem('analyticsUserID'), null)
             assert.equal(storage.getItem('installEventSent'), null)
             assert.equal(storage.getItem('unrelatedKey'), 'keep-me')

@@ -4,7 +4,13 @@ import { marked } from '../../node_modules/marked/lib/marked.esm.js'
 import { Component, Injector, Optional, SecurityContext } from '@angular/core'
 import { DomSanitizer } from '@angular/platform-browser'
 import { BaseTabComponent, COPORT_LINKS, LogService, Logger, PlatformService, TranslateService } from 'tabby-core'
-import { parseReleasesResponse } from '../utils/releaseNotes'
+import {
+    applyReleasesPageOutcome,
+    parseReleasesResponse,
+    ReleaseNotesPageError,
+    ReleaseNotesPageOk,
+    ReleasesResponseEmpty,
+} from '../utils/releaseNotes'
 
 export interface Release {
     name: string
@@ -55,48 +61,53 @@ export class ReleaseNotesComponent extends BaseTabComponent {
                 try {
                     rawBody = await response.json()
                 } catch {
-                    this.hasMore = false
-                    if (page === 1 && this.releases.length === 0) {
-                        this.errorState = true
-                    }
+                    this.applyPageOutcome(page, { kind: 'error', errorClass: 'parse' })
                     this.logger?.warn(`[coport-release-notes] page=${page} status=${response.status} count=0 outcome=error errorClass=parse`)
                     return
                 }
             }
             const parsed = parseReleasesResponse(response.status, rawBody)
             if (parsed.kind === 'ok') {
-                this.releases = this.releases.concat(parsed.releases.map(r => ({
+                const items = parsed.releases.map(r => ({
                     name: r.name,
                     version: r.version,
                     content: this.domSanitizer.sanitize(SecurityContext.HTML, marked(r.body)) ?? '',
                     date: r.date,
-                })))
-                this.lastPage = page
-                this.emptyState = false
-                this.errorState = false
-                this.logger?.debug(`[coport-release-notes] page=${page} status=${response.status} count=${parsed.releases.length} outcome=ok`)
+                }))
+                this.applyPageOutcome(page, { kind: 'ok', releases: items })
+                this.logger?.debug(`[coport-release-notes] page=${page} status=${response.status} count=${items.length} outcome=ok`)
             } else if (parsed.kind === 'empty') {
-                this.hasMore = false
-                if (page === 1 && this.releases.length === 0) {
-                    this.emptyState = true
-                }
+                this.applyPageOutcome(page, parsed)
                 this.logger?.info(`[coport-release-notes] page=${page} status=${response.status} count=0 outcome=empty`)
             } else {
-                this.hasMore = false
-                if (page === 1 && this.releases.length === 0) {
-                    this.errorState = true
-                }
+                this.applyPageOutcome(page, parsed)
                 this.logger?.warn(`[coport-release-notes] page=${page} status=${response.status} count=0 outcome=error errorClass=${parsed.errorClass}`)
             }
         } catch {
-            this.hasMore = false
-            if (page === 1 && this.releases.length === 0) {
-                this.errorState = true
-            }
+            this.applyPageOutcome(page, { kind: 'error', errorClass: 'network' })
             this.logger?.warn(`[coport-release-notes] page=${page} status=0 count=0 outcome=error errorClass=network`)
         } finally {
             this.loading = false
         }
+    }
+
+    private applyPageOutcome (page: number, outcome: ReleaseNotesPageOk<Release> | ReleasesResponseEmpty | ReleaseNotesPageError): void {
+        const next = applyReleasesPageOutcome(
+            {
+                releases: this.releases,
+                lastPage: this.lastPage,
+                hasMore: this.hasMore,
+                emptyState: this.emptyState,
+                errorState: this.errorState,
+            },
+            page,
+            outcome,
+        )
+        this.releases = next.releases
+        this.lastPage = next.lastPage
+        this.hasMore = next.hasMore
+        this.emptyState = next.emptyState
+        this.errorState = next.errorState
     }
 
     onScrolled (): void {

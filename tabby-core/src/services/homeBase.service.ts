@@ -11,7 +11,7 @@ const LEGACY_ANALYTICS_STORAGE_KEYS = ['analyticsUserID', 'installEventSent'] as
 @Injectable({ providedIn: 'root' })
 export class HomeBaseService {
     appVersion: string
-    mixpanel = null
+    mixpanel: any = null
     private logger?: Logger
 
     /** @hidden */

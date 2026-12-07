@@ -24,6 +24,56 @@ export type ReleasesResponseResult =
     | ReleasesResponseEmpty
     | ReleasesResponseError
 
+export interface ReleaseNotesPaginationState<T> {
+    releases: T[]
+    lastPage: number
+    hasMore: boolean
+    emptyState: boolean
+    errorState: boolean
+}
+
+export interface ReleaseNotesPageOk<T> {
+    kind: 'ok'
+    releases: T[]
+}
+
+export interface ReleaseNotesPageError {
+    kind: 'error'
+    errorClass: 'http' | 'parse' | 'network'
+}
+
+export function applyReleasesPageOutcome<T> (
+    state: ReleaseNotesPaginationState<T>,
+    page: number,
+    outcome: ReleaseNotesPageOk<T> | ReleasesResponseEmpty | ReleaseNotesPageError,
+): ReleaseNotesPaginationState<T> {
+    if (outcome.kind === 'ok') {
+        return {
+            releases: state.releases.concat(outcome.releases),
+            lastPage: page,
+            hasMore: state.hasMore,
+            emptyState: false,
+            errorState: false,
+        }
+    }
+    if (outcome.kind === 'empty') {
+        return {
+            releases: state.releases,
+            lastPage: state.lastPage,
+            hasMore: false,
+            emptyState: page === 1 && state.releases.length === 0 ? true : state.emptyState,
+            errorState: state.errorState,
+        }
+    }
+    return {
+        releases: state.releases,
+        lastPage: state.lastPage,
+        hasMore: false,
+        emptyState: state.emptyState,
+        errorState: true,
+    }
+}
+
 export function parseReleasesResponse (status: number, body: unknown): ReleasesResponseResult {
     if (status !== 200) {
         return { kind: 'error', errorClass: 'http' }
