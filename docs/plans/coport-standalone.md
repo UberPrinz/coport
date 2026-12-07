@@ -30,7 +30,7 @@ MVP 覆盖：**M1 + M2 + M3** 共同构成完整 `coport-standalone-v0.1` MVP �
 | **M2 · MVP**：品牌视觉资产、前端去 Tabby 化、零遥测/去云同步、语言收敛与插件商店兼容 | 生成矢量 `logo.svg`、`icon.svg` 与 macOS 单色模板托盘图；清理启动屏/欢迎页/空启动页/标题栏/默认窗口标题/设置页/弹窗/SSH/终端配色/自动 sudo 提示中的 Tabby 品牌；移除 `mixpanel`、`ConfigSync` 与遥测/Discord/翻译入口；`releaseNotesTab` 改指向 `UberPrinz/coport` 并支持空态/错误态；`LocaleService` 收敛至 `en-US`+`zh-CN` 并实现运行时安全回退；`ConfigService` 加载时幂等归一化默认配色名（保持 `version: 8`）；更新 `zh-CN.po` 并清理其余 22 份 `.po`；`tabby-plugin-manager` 移除 `tabby-web` 残留 | R3（零遥测/去云同步/渲染外链）、R4（界面品牌与双语收敛回退）、R5（插件商店兼容）；对应验收矩阵 L0/L1 前端与品牌扫描行 | **agy**（前端，默认模型） | M1 commit 已落地当前分支 `UberPrinz/product_able` | `build:typings`、受影响前端模块 webpack 构建、目标目录 `eslint`、`npm run test:unit`（含 `coportStandalone.test.ts` 与 `releaseNotes.test.ts`）、`standalone.test.mjs`（品牌/语言组）全部通过；提交 M2 commit 并更新交付记录（不做审查，不跑打包重测） |
 | **M3 · MVP 收尾**：开源文档重写、CI 流水线、L2/L3 独立应用验收脚本与全量收尾验证 | 删除 9 份多余多语言 README 与上游残留文件/多余 workflow；重写中英文 `README.md`、`README.zh-CN.md`、`HACKING.md`、`CODE_OF_CONDUCT.md`、`.github/ISSUE_TEMPLATE/*`、`.github/dependabot.yml`、`.gitignore`、冻结 `upstream-changes.md` 并更新 `coport-fork.md` 备注；更新 `.github/workflows/build.yml`；补齐 `standalone.test.mjs`（docs/ci 组）与 `standalone_app.mjs`（含 `renderer.mjs` CDP `watch()` 与 `tabby-coport-fixture` 离线插件夹具）；执行全量 L0–L3（含 `[重测·收尾]` 打包、`verify-release.mjs`、`standalone_app.mjs` 全部场景与既有全套打包回归） | R1–R7 全部 L0–L3 验收矩阵行（含全部 `[重测·收尾]`） | **Codex**（非前端） | M2 commit 已落地当前分支 `UberPrinz/product_able` | 全量静态检查、单测、macOS arm64 打包、`verify-release.mjs`、`standalone_app.mjs` 全场景与全套既有打包回归全部退出码 0；提交 M3 commit 并将客观命令、退出码、耗时与截图路径写入交付记录 `docs/delivery/coport-standalone.md`，返回编排方触发唯一一次统一独立代码审查 |
 
-### 当前里程碑：M1 · 工程与发布独立化、主进程协议/CLI/MCP 与冗余模块裁剪
+### M1 交付边界 · 工程与发布独立化、主进程协议/CLI/MCP 与冗余模块裁剪
 
 - 执行边界：严格限定于 spec「影响范围」中的构建/发布脚本、包元数据、主进程、冗余模块/文件裁剪、`tabby-core/src/coportLinks.ts`（单一事实源供主进程与前端共用）、`LICENSE`/`THIRD_PARTY_NOTICES.md` 及对应 L0/L1 定向测试；不触碰 M2 前端组件/样式/图标/`locale/` 与 M3 仓库 README/`build.yml` 以外的收尾项。
 - 设计与验收就绪：spec 已定稿，共享依赖（`COPORT_LINKS`、`COPORT_URL_SCHEME`、`resolveCoportVersion`）契约与验收入口均已明确。
@@ -38,14 +38,14 @@ MVP 覆盖：**M1 + M2 + M3** 共同构成完整 `coport-standalone-v0.1` MVP �
 
 | 仓库／现有工作区 | 当前任务与责任 | 里程碑起始提交／功能分支／最终目标分支 | 对端／环境依赖 |
 |---|---|---|---|
-| `/Users/shenyue/orca/workspaces/coport-tabby/product_able` | M1 编码、定向快测、更新交付记录并提交 commit | 起始：规划 commit（基于 `33c9177b`）／分支：`UberPrinz/product_able`／目标：`main` | 本地 Node 22+、Yarn Classic 1.22、主仓 APFS CoW `node_modules` |
+| `/Users/shenyue/orca/workspaces/coport-tabby/product_able` | M1 编码、定向快测、更新交付记录并提交 commit | 起始：`94a3588a`／分支：`UberPrinz/product_able`／目标：`main` | 本地 Node 22+、Yarn Classic 1.22、主仓 APFS CoW `node_modules` |
 
 ## 当前进展与问题
 
 | 里程碑 | 当前状态与实际结果 | 起止 commit／证据／交付记录／汇总 MR | 下一动作与负责方 |
 |---|---|---|---|
-| M1 | 待启动 | 起始：`33c9177b`（含规划提交后更新）／交付记录：`docs/delivery/coport-standalone.md` | 编排方完成规划提交与 `node_modules` 同步后派发 **Codex** 执行 M1 |
-| M2 | 待 M1 完成 | — | M1 提交后派发 **agy** 执行 M2 |
+| M1 | 里程碑已提交。六条定向验证命令均退出 0，单测 20/20 与 43/43 | 起始 `94a3588a`，结束于新增[交付记录](../delivery/coport-standalone.md)的 M1 提交 | 交接 **agy** 执行 M2 |
+| M2 | 待派发 | — | **agy** 在当前分支接续 M2 |
 | M3 | 待 M2 完成 | — | M2 提交后派发 **Codex** 执行 M3 与全量收尾验证 |
 
-MVP 进展：方案与交付计划已定稿；工程交付尚未开始（待 M1–M3 串行交付 → 统一独立审查 → G3 实机验收 → G4 汇总 MR 就绪）。
+MVP 进展：M1 已完成定向验证并提交。后续依次交付 M2、M3，再完成统一独立审查、G3 实机验收和 G4 汇总 MR。

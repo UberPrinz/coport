@@ -13,8 +13,10 @@ import { pluginManager } from './pluginManager'
 import { PTYManager } from './pty'
 import { logMainError } from './errors'
 import { acceptsExternalOpen, deliverToOpenWindow } from './coport/openPathQueue'
+import { buildHelpMenu } from './coport/helpMenu'
+import type { CoportUrlSource } from './urlHandler'
 
-type ExternalOpenSource = 'open-file' | 'second-instance'
+type ExternalOpenSource = 'open-file' | 'open-url' | 'second-instance'
 
 export class Application {
     private tray?: Tray
@@ -325,12 +327,13 @@ export class Application {
         secondInstance: boolean,
         source?: ExternalOpenSource,
         options?: WindowOptions,
+        urlSource?: CoportUrlSource,
     ): Promise<void> {
         const { parsed } = await deliverToOpenWindow(() => this.selectOpenWindow(options), async window => {
             if (source) {
                 await window.present()
             }
-            const delivery = await window.tryPassCliArguments(argv, cwd, secondInstance)
+            const delivery = await window.tryPassCliArguments(argv, cwd, secondInstance, urlSource ?? (source === 'open-url' ? source : undefined))
             if (delivery && !source) {
                 window.focus()
             }
@@ -406,17 +409,7 @@ export class Application {
                     { role: 'front' },
                 ],
             },
-            {
-                role: 'help',
-                submenu: [
-                    {
-                        label: 'Website',
-                        click () {
-                            shell.openExternal('https://eugeny.github.io/tabby')
-                        },
-                    },
-                ],
-            },
+            buildHelpMenu(url => shell.openExternal(url)),
         ]
 
         if (process.env.TABBY_DEV) {

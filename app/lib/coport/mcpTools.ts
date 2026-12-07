@@ -28,7 +28,7 @@ export const tools = [
     tool('read_terminal', 'Read shared terminal committed lines and current line. History remains readable while disconnected. wait_ms waits for new lines only with after_line.', {
         after_line: integer(-1), max_lines: integer(1, 2000, 200), wait_ms: integer(0, 10000, 0),
     }),
-    tool('write_serial', 'Queue raw bytes on the current serial port. Tabby shared sessions reject conflicting input. encoding is utf8 (default) or hex. 1...65536 encoded bytes.', {
+    tool('write_serial', 'Queue raw bytes on the current serial port. Coport shared sessions reject conflicting input. encoding is utf8 (default) or hex. 1...65536 encoded bytes.', {
         data: string, encoding: { ...string, 'enum': ['utf8', 'hex'], 'default': 'utf8' },
     }, ['data']),
     tool('exec', 'Execute a device sh command via ADB when available, otherwise the prepared idle serial shell. Serial timeout sends Ctrl+C; ADB timeout kills local adb only. Read terminal before prepare_shell if serial is not prepared.', {
@@ -37,7 +37,7 @@ export const tools = [
     }, ['command']),
     tool('get_view_state', 'Get the currently viewed log snapshot: device_path, local_path, filter and search. log is null when no file is open. Local snapshot expires when Coport quits.'),
     tool('prepare_shell', 'Prepare serial shell markers. First read_terminal and confirm a shell prompt ending # or $. Rejects fullscreen, pending human input and continuation prompts. Never prepares automatically.'),
-    tool('open_serial', 'Open or join a Coport shared serial profile in Tabby and bind this MCP connection to its session.', {
+    tool('open_serial', 'Open or join a Coport shared serial profile and bind this MCP connection to its session.', {
         path: string, baud: integer(1, 4294967295, 115200), dataBits: integer(5, 8, 8),
         parity: { ...string, 'enum': ['none', 'odd', 'even'], 'default': 'none' },
         stopBits: { type: 'integer', 'enum': [1, 2], 'default': 1 },
@@ -55,7 +55,7 @@ const argumentErrors = [
 ]
 const noSerial = 'Serial port is not connected'
 const serialUnavailable = 'Serial connection is unavailable'
-const channelLost = 'Tabby terminal is unavailable'
+const channelLost = 'Coport terminal is unavailable'
 const queueFull = 'Shared serial queue is full'
 const inputBusy = 'Another input source has an unsubmitted line'
 

@@ -700,7 +700,7 @@ try {
             .find(button => button.textContent.trim() === 'Disconnect').click()`)
         await waitFor(() => countFds(app.pid) === 0)
         assert.deepEqual(await tool('write_serial', { data: 'stale\r' }), {
-            error: { code: 'channel_lost', message: 'Tabby terminal is unavailable', retryable: true },
+            error: { code: 'channel_lost', message: 'Coport terminal is unavailable', retryable: true },
         })
         assert.equal((await tool('prepare_shell')).error.code, 'channel_lost')
         assert.equal((await tool('exec', { command: 'true' })).error.code, 'channel_lost')

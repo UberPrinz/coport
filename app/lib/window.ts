@@ -9,7 +9,7 @@ import { compare as compareVersions } from 'compare-versions'
 
 import type { Application } from './app'
 import { parseArgs } from './cli'
-import { parseTabbyURL, isTabbyURL } from './urlHandler'
+import { CoportUrlSource, isCoportURL, isLegacyTabbyURL, parseCoportURL } from './urlHandler'
 import { isWindowsBuild } from './windows'
 import { acceptsExternalOpen } from './coport/openPathQueue'
 
@@ -69,7 +69,6 @@ export class Window {
             minHeight: 300,
             webPreferences: {
                 nodeIntegration: true,
-                preload: path.join(__dirname, 'sentry.js'),
                 backgroundThrottling: false,
                 contextIsolation: false,
             },
@@ -325,13 +324,23 @@ export class Window {
         }
     }
 
-    async tryPassCliArguments (argv: string[], cwd: string, secondInstance: boolean): Promise<{ parsed: any } | undefined> {
+    async tryPassCliArguments (
+        argv: string[], cwd: string, secondInstance: boolean, urlSource: CoportUrlSource = secondInstance ? 'second-instance' : 'argv',
+    ): Promise<{ parsed: any } | undefined> {
         const window = this.window
         if (!window || !acceptsExternalOpen(this)) {
             return undefined
         }
-        const urlArg = argv.find(arg => isTabbyURL(arg))
-        const parsed = urlArg ? parseTabbyURL(urlArg) : parseArgs(argv, cwd, app.getVersion())
+        const urlArg = argv.find(isCoportURL)
+        if (!urlArg && argv.some(isLegacyTabbyURL)) {
+            console.warn(`[coport-url] source=${urlSource} reason=legacy_scheme`)
+            // The renderer's fallback CLI handlers can open a window or tab for an empty command.
+            return { parsed: { _: [] } }
+        }
+        const parsed = urlArg ? parseCoportURL(urlArg, urlSource) : parseArgs(argv, cwd, app.getVersion())
+        if (!parsed) {
+            return { parsed }
+        }
         // Wait for directory handlers before an ordinary close can tear down their renderer.
         const id = parsed?._?.[0] === 'open' ? this.nextCliDelivery++ : undefined
         const handled = id === undefined ? undefined : new Promise<boolean>(resolve => {

@@ -27,7 +27,7 @@
       "name": "read_terminal"
     },
     {
-      "description": "Queue raw bytes on the current serial port. Tabby shared sessions reject conflicting input. encoding is utf8 (default) or hex. 1...65536 encoded bytes.",
+      "description": "Queue raw bytes on the current serial port. Coport shared sessions reject conflicting input. encoding is utf8 (default) or hex. 1...65536 encoded bytes.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -98,7 +98,7 @@
       "name": "prepare_shell"
     },
     {
-      "description": "Open or join a Coport shared serial profile in Tabby and bind this MCP connection to its session.",
+      "description": "Open or join a Coport shared serial profile and bind this MCP connection to its session.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

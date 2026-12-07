@@ -7,7 +7,7 @@ const checkout = process.cwd()
 const dataDir = fs.mkdtempSync(path.join(checkout, 'dist/coport-m0/startup-'))
 app.setPath('userData', dataDir)
 app.setAppPath(path.join(checkout, 'app'))
-// The smoke test must leave the existing tabby:// handler intact.
+// The smoke test must leave the system URL handlers intact.
 app.setAsDefaultProtocolClient = () => true
 process.env.TABBY_DEV = '1'
 process.env.TABBY_CONFIG_DIRECTORY = dataDir

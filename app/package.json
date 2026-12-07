@@ -1,15 +1,14 @@
 {
-  "name": "tabby",
+  "name": "coport",
   "productName": "Coport",
-  "description": "A terminal for a modern age",
+  "description": "All-in-one shell for embedded engineers",
   "private": true,
-  "repository": "https://github.com/Eugeny/tabby",
+  "repository": "https://github.com/UberPrinz/coport",
   "author": {
-    "name": "Tabby Developers",
-    "email": "e@ajenti.org"
+    "name": "Coport contributors"
   },
   "main": "dist/main.js",
-  "version": "1.0.0-alpha.1",
+  "version": "0.1.0",
   "scripts": {
     "postinstall": "patch-package",
     "build": "webpack --progress --color --display-modules",
