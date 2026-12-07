@@ -213,7 +213,7 @@ export async function exerciseSerialUx ({ target, run, device, second, openProfi
     await ping('online')
     recovered('online', online)
     await prefs(57600)
-    await toolbar(['Disconnect', 'Reconnect'], 38400)
+    await toolbar(['files', 'Disconnect', 'Reconnect'], 38400)
     await prefs(38400)
     await switchPort(second)
     await switchPort(device)
