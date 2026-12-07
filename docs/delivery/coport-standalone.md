@@ -143,3 +143,11 @@ AppKit 记录 100 次前台采样，测试包成为前台应用 0 次。生命�
 
 - P3 托盘版本验收。`scripts/coport/sim/standalone_app.mjs` 的静默路径校验计算出的 tooltip，`app/lib/app.ts` 在该路径跳过原生 `Tray.setToolTip`。留待 G3 在显示原生托盘时确认真实 tooltip。
 - P3 基础版本前导零。`scripts/coport/version.mjs` 接受 `00.1.0` 一类输入。留待 G3 决定是否收紧解析器契约。
+
+## R2 核验与 G3 真机验收
+
+- 累计审查 2 轮（R1 首审与 R2 增量关闭核验）。R2 对 `c42e77a6..4c512168` 进行只读核验，确认 F1（P0）及 F2–F6（5 项 P2）全部关闭，无 P0/P1 残留。
+- G3（R8 / L4）通过。用户在本机 macOS arm64 安装并运行 `0.1.0-dev.g4c512168`（`4c512168`），确认品牌视觉、托盘、双语设置页和插件商店体验通过。
+- 用户同步放行 3 项非阻塞尾项：R2 新增的 P2 为独立运行 `smoke.mjs` 依赖 `build-fixtures.mjs` 生成 `dist/coport-m1/reopen`。R1 的 2 项 P3 分别为静默路径只检查计算出的托盘 tooltip，以及 `version.mjs` 接受基础版本前导零。
+- L3 只读查询运行 `node scripts/coport/sim/standalone_app.mjs dist/standalone-m3/mac-arm64/Coport.app --scenario launchservices --evidence-dir dist/standalone-evidence/g3`。安装版本校验通过；JXA 输出 `handlers: {}`，在 `coport` 断言处退出 1。原始记录见 `dist/standalone-evidence/g3/launchservices.json`。
+- 同机使用 Swift 直接只读调用 `LSCopyDefaultHandlerForURLScheme`，实测 `handlers.coport === 'local.coport.app'`，`handlers.tabby === 'local.coport.app'`。`NSWorkspace` 将 `coport://` 解析到 `/Applications/Coport.app`，将 `tabby://` 解析到旧版 `1.0.239-nightly.0` 开发包。当前安装包的 `Info.plist` 只声明 `coport`，历史 `tabby` 绑定按[技术方案](../specs/coport-standalone.md)的已知限制放行。补充证据见 `dist/standalone-evidence/g3/launchservices-native.json`。
