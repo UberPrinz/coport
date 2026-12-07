@@ -332,17 +332,21 @@ test('open CLI accepts multiple directories, flags and the default cwd', () => {
     assert.equal(literal.newTab, true)
 })
 
-test('older tabby links retain literal directory strings and repeated values form a batch', async () => {
+test('Coport links retain literal directory strings and repeated values form a batch', async () => {
     await import('../../test-register.mjs')
-    const { parseTabbyURL } = await import('../../../app/lib/urlHandler.ts')
+    const { isCoportURL, parseCoportURL } = await import('../../../app/lib/urlHandler.ts')
     const first = '/path with spaces/中文'
     const second = '/quotes \' " and newline\n'
-    const link = new URL('tabby://open')
+    const link = new URL('coport://open')
+    assert.equal(isCoportURL(link.href), true)
     link.searchParams.append('directory', first)
-    assert.equal(parseTabbyURL(link.href).directory, first)
+    assert.equal(parseCoportURL(link.href).directory, first)
     link.searchParams.append('directory', second)
     link.searchParams.set('new-tab', 'true')
-    assert.deepEqual(parseTabbyURL(link.href), { _: ['open'], directory: [first, second], 'new-tab': true, newTab: true })
+    assert.deepEqual(parseCoportURL(link.href), { _: ['open'], directory: [first, second], 'new-tab': true, newTab: true })
+    const legacy = link.href.replace('coport:', 'tabby:')
+    assert.equal(isCoportURL(legacy), false)
+    assert.equal(parseCoportURL(legacy), null)
 })
 
 test('macOS bundle declares the folder document type as an alternate viewer', () => {

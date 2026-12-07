@@ -1,6 +1,6 @@
 ## Description
 
-...
+Describe the Coport change and link any related [Coport issues](https://github.com/UberPrinz/coport/issues).
 
 ## AI Usage
 

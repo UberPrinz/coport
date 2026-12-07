@@ -1,5 +1,7 @@
 # Coport 上游改动记录
 
+> 历史记录。自 `33c9177b` 起冻结，后续变更无需登记。现行发布门禁见[独立工程化方案](../specs/coport-standalone.md)。
+
 基线为 Tabby v1.0.238（`54869e1`）。[规格中的白名单和同步流程](../specs/coport-fork.md#上游改动清单与同步流程)
 
 | 上游文件 | Coport 改动 |

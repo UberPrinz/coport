@@ -23,9 +23,6 @@ jobs:
       with:
         node-version: 22
 
-    - name: Check upstream diff whitelist
-      run: node scripts/coport/check-upstream-diff.mjs
-
     - name: Install deps
       run: |
         sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libsecret-1-dev
@@ -49,6 +46,9 @@ jobs:
       run: |
         node --experimental-strip-types --test scripts/coport/sim/local-folder-shell.test.mjs
         node --experimental-strip-types --test tabby-local/test/localDirectoryQuickOpen.test.ts
+
+    - name: Test Coport standalone contracts
+      run: node --experimental-strip-types --test scripts/coport/sim/standalone.test.mjs
 
     - name: Build typings
       run: yarn run build:typings
@@ -79,16 +79,16 @@ jobs:
     - name: Install deps
       run: yarn --network-timeout 1000000
 
-    - name: Test Coport main-process units
-      run: |
-        node scripts/coport/sim/build-fixtures.mjs
-        node --test scripts/coport/sim/serial-arbitration.test.cjs scripts/coport/sim/mcp-peer-uid.test.cjs scripts/coport/sim/serial-fs-protocol.test.cjs scripts/coport/sim/serial-fs-demux.test.cjs scripts/coport/sim/serial-fs-mcp.test.cjs
-
     - name: Test Coport Finder workflows with plutil
       run: node --experimental-strip-types --test scripts/coport/sim/local-folder-shell.test.mjs
 
     - name: Webpack
       run: yarn run build
+
+    - name: Test Coport main-process units
+      run: |
+        node scripts/coport/sim/build-fixtures.mjs
+        node --test scripts/coport/sim/serial-arbitration.test.cjs scripts/coport/sim/mcp-peer-uid.test.cjs scripts/coport/sim/serial-fs-protocol.test.cjs scripts/coport/sim/serial-fs-demux.test.cjs scripts/coport/sim/serial-fs-mcp.test.cjs
 
     - name: Prepackage plugins
       run: node scripts/prepackage-plugins.mjs
@@ -105,12 +105,9 @@ jobs:
 
     - name: Verify signed bundle and checksums
       run: |
-        codesign --verify --deep --strict dist/mac-arm64/Coport.app
-        codesign --verify --strict dist/mac-arm64/Coport.app/Contents/MacOS/coport-mcp
+        node scripts/coport/verify-release.mjs dist
         mkdir -p artifact-macos
-        mv dist/*.dmg dist/*.zip artifact-macos/
-        (cd artifact-macos && shasum -a 256 *.dmg *.zip > SHA256SUMS.txt)
-        cat artifact-macos/SHA256SUMS.txt
+        mv dist/*.dmg dist/*.zip dist/SHA256SUMS.txt artifact-macos/
 
     - uses: actions/upload-artifact@v4
       name: Upload macOS packages
@@ -140,6 +137,7 @@ jobs:
         TAG="${GITHUB_REF_NAME}"
         if gh release view "$TAG" >/dev/null 2>&1; then
           gh release upload "$TAG" release-assets/* --clobber
+          gh release edit "$TAG" --title "Coport $TAG"
         else
           gh release create "$TAG" release-assets/* --generate-notes --title "Coport $TAG"
         fi

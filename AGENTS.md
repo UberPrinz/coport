@@ -1,15 +1,15 @@
 # Coport (`coport-tabby`) Agent Guide
 
-## Repo & Whitelist
+## Repository
 - Fork of Tabby (`54869e1`). Active development targets `main` (`origin/main`), NOT `master` (`origin/HEAD` points to `origin/master`; verify `git log -1` in new worktrees and base on `origin/main`).
-- Every new/modified tracked path vs `54869e1` must be registered in `docs/coport/upstream-changes.md`; verify with `node scripts/coport/check-upstream-diff.mjs` (first CI gate).
+- CI runs `node --experimental-strip-types --test scripts/coport/sim/standalone.test.mjs` and checks the packaged release with `node scripts/coport/verify-release.mjs dist`. The upstream change list is historical.
 
 ## Toolchain & Worktree `node_modules`
 - Toolchain: `/opt/homebrew/bin/node` (CI uses Node 22; host uses Node 26) and Yarn Classic 1.22 (`/opt/homebrew/bin/yarn`, required by `scripts/build-typings.mjs`, `scripts/prepackage-plugins.mjs`, `scripts/install-deps.mjs`). `npm run <script>` and `./node_modules/.bin/{eslint,tsc,webpack}` also work directly.
 - Never symlink top-level `node_modules` in a git worktree: relative `node_modules/tabby-* -> ../tabby-*` links would resolve to the main checkout instead of your worktree. Clone via APFS CoW (`zsh`/`bash` safe; skips `tabby-adb` and `tabby-uac` without glob errors):
 ```sh
 MAIN="$(dirname "$(git rev-parse --git-common-dir)")"
-for d in . app web tabby-*; do [ -d "$MAIN/$d/node_modules" ] && [ ! -e "$d/node_modules" ] && cp -cR "$MAIN/$d/node_modules" "$d/node_modules"; done
+for d in . app tabby-*; do [ -d "$MAIN/$d/node_modules" ] && [ ! -e "$d/node_modules" ] && cp -cR "$MAIN/$d/node_modules" "$d/node_modules"; done
 ```
 - Fresh checkout with no populated main repo: `yarn --network-timeout 1000000`.
 
@@ -20,11 +20,12 @@ for d in . app web tabby-*; do [ -d "$MAIN/$d/node_modules" ] && [ ! -e "$d/node
 - Targeted build: `node scripts/coport/build-native.mjs`; `./node_modules/.bin/webpack --config app/webpack.config.main.mjs` (main), `app/webpack.config.mjs` (renderer), or `<plugin>/webpack.config.mjs`.
 
 ## Tests & Simulation
+- Packaged app simulations default to quiet mode. Coport keeps test windows hidden and avoids taking focus only when both `--user-data-dir` and `COPORT_TEST_HEADLESS=1` are set. Use `COPORT_TEST_HEADLESS=0` to observe the windows.
 - Pure zero-DOM TS tests (no TS parameter properties or extension-less imports):
   - `npm run test:ssh-term` (`node --experimental-strip-types --test tabby-ssh/test/*.test.ts`)
   - `node --experimental-strip-types --test scripts/coport/sim/serial-profiles.test.mjs scripts/coport/sim/local-folder-shell.test.mjs tabby-local/test/localDirectoryQuickOpen.test.ts`
 - Plugin internal TS tests (`--experimental-strip-types` fails on TS parameter properties, decorators, extension-less imports, and `tabby-core` stubs—use `scripts/test-register.mjs`, and keep quotes around brace globs in `zsh` because `tabby-electron/test/` does not exist):
-  - `npm run test:unit` (`node --import ./scripts/test-register.mjs --test "tabby-{terminal,electron,serial}/test/*.test.ts"`)
+  - `npm run test:unit` (`node --import ./scripts/test-register.mjs --test "tabby-{core,settings,terminal,electron,serial}/test/*.test.ts"`)
 - Main-process Coport tests (compile fixtures first):
   - `node scripts/coport/sim/build-fixtures.mjs && node --test scripts/coport/sim/serial-arbitration.test.cjs scripts/coport/sim/mcp-peer-uid.test.cjs scripts/coport/sim/serial-fs-protocol.test.cjs scripts/coport/sim/serial-fs-demux.test.cjs scripts/coport/sim/serial-fs-mcp.test.cjs`
 - Packaged app sims (`APP=dist/<out>/mac-arm64/Coport.app`):

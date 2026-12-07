@@ -9,7 +9,7 @@ import { compare as compareVersions } from 'compare-versions'
 
 import type { Application } from './app'
 import { parseArgs } from './cli'
-import { parseTabbyURL, isTabbyURL } from './urlHandler'
+import { CoportUrlSource, isCoportURL, isLegacyTabbyURL, parseCoportURL } from './urlHandler'
 import { isWindowsBuild } from './windows'
 import { acceptsExternalOpen } from './coport/openPathQueue'
 
@@ -69,13 +69,13 @@ export class Window {
             minHeight: 300,
             webPreferences: {
                 nodeIntegration: true,
-                preload: path.join(__dirname, 'sentry.js'),
                 backgroundThrottling: false,
                 contextIsolation: false,
             },
             maximizable: true,
             frame: false,
             show: false,
+            ...(application.testHeadless ? { focusable: false, paintWhenInitiallyHidden: true } : {}),
             backgroundColor: '#00000000',
             acceptFirstMouse: true,
         }
@@ -114,6 +114,9 @@ export class Window {
             this.window = new glasstron.BrowserWindow(bwOptions) as GlasstronWindow
         }
 
+        if (application.testHeadless) {
+            this.window.setIgnoreMouseEvents(true)
+        }
         this.webContents = this.window.webContents
 
         this.window.webContents.once('did-finish-load', () => {
@@ -125,7 +128,7 @@ export class Window {
 
             this.setDarkMode(this.configStore.appearance?.colorSchemeMode ?? 'dark')
 
-            if (!options.hidden) {
+            if (!options.hidden && !application.testHeadless) {
                 if (maximized) {
                     this.window!.maximize()
                 } else {
@@ -253,7 +256,9 @@ export class Window {
     }
 
     focus (): void {
-        this.window?.focus()
+        if (!this.application.testHeadless) {
+            this.window?.focus()
+        }
     }
 
     send (event: string, ...args: any[]): void {
@@ -284,7 +289,7 @@ export class Window {
     }
 
     async hide (): Promise<void> {
-        if (!this.window) {
+        if (this.application.testHeadless || !this.window) {
             return
         }
         if (process.platform === 'darwin') {
@@ -304,7 +309,7 @@ export class Window {
 
     async show (): Promise<void> {
         const window = this.window
-        if (!window) {
+        if (this.application.testHeadless || !window) {
             return
         }
         await this.enableDockedWindowStyles(this.isDockedOnTop())
@@ -316,7 +321,7 @@ export class Window {
 
     async present (): Promise<void> {
         const window = this.window
-        if (!window) {
+        if (this.application.testHeadless || !window) {
             return
         }
         await this.show()
@@ -325,13 +330,23 @@ export class Window {
         }
     }
 
-    async tryPassCliArguments (argv: string[], cwd: string, secondInstance: boolean): Promise<{ parsed: any } | undefined> {
+    async tryPassCliArguments (
+        argv: string[], cwd: string, secondInstance: boolean, urlSource: CoportUrlSource = secondInstance ? 'second-instance' : 'argv',
+    ): Promise<{ parsed: any } | undefined> {
         const window = this.window
         if (!window || !acceptsExternalOpen(this)) {
             return undefined
         }
-        const urlArg = argv.find(arg => isTabbyURL(arg))
-        const parsed = urlArg ? parseTabbyURL(urlArg) : parseArgs(argv, cwd, app.getVersion())
+        const urlArg = argv.find(isCoportURL)
+        if (!urlArg && argv.some(isLegacyTabbyURL)) {
+            console.warn(`[coport-url] source=${urlSource} reason=legacy_scheme`)
+            // The renderer's fallback CLI handlers can open a window or tab for an empty command.
+            return { parsed: { _: [] } }
+        }
+        const parsed = urlArg ? parseCoportURL(urlArg, urlSource) : parseArgs(argv, cwd, app.getVersion())
+        if (!parsed) {
+            return { parsed }
+        }
         // Wait for directory handlers before an ordinary close can tear down their renderer.
         const id = parsed?._?.[0] === 'open' ? this.nextCliDelivery++ : undefined
         const handled = id === undefined ? undefined : new Promise<boolean>(resolve => {
@@ -355,7 +370,7 @@ export class Window {
 
     private async enableDockedWindowStyles (enabled: boolean) {
         const window = this.window
-        if (!window) {
+        if (this.application.testHeadless || !window) {
             return
         }
         if (process.platform === 'darwin') {
@@ -480,7 +495,9 @@ export class Window {
         })
 
         this.on('window-minimize', () => {
-            this.window?.minimize()
+            if (!this.application.testHeadless) {
+                this.window?.minimize()
+            }
         })
 
         this.on('window-set-bounds', (_, bounds) => {
@@ -516,6 +533,9 @@ export class Window {
         })
 
         this.on('window-bring-to-front', () => {
+            if (this.application.testHeadless) {
+                return
+            }
             if (this.window?.isMinimized()) {
                 this.window.restore()
             }

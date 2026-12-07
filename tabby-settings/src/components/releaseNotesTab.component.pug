@@ -10,3 +10,11 @@
         h1 {{release.name}}
         .text-muted {{release.version}} / {{release.date|tabbyDate}}
         section([fastHtmlBind]='release.content')
+
+    .text-center.py-5(*ngIf='emptyState')
+        p.text-muted.mb-3(translate) No release notes yet
+        button.btn.btn-secondary((click)='openReleasesOnGitHub()', translate) Open on GitHub
+
+    .text-center.py-5(*ngIf='errorState')
+        p.text-muted.mb-3(translate) Could not load release notes
+        button.btn.btn-secondary((click)='openReleasesOnGitHub()', translate) Open on GitHub

@@ -47,7 +47,7 @@ if (lifecycle) {
 }
 const profileName = 'Isolated serial profile'
 const nonStandardProfile = 'Isolated non-standard baud'
-const environment = { ...process.env }
+const environment = { ...process.env, COPORT_TEST_HEADLESS: process.env.COPORT_TEST_HEADLESS ?? '1' }
 delete environment.ELECTRON_RUN_AS_NODE
 delete environment.TABBY_DEV
 environment.TABBY_PLUGINS = ''
@@ -129,6 +129,22 @@ async function start () {
     console.log(JSON.stringify({ case: 'startup', bundleId: 'local.coport.app', renderer: 'ready',
         originalSwiftDescendants: 0, socketMode: '0600', ...info }))
     return { port, target }
+}
+
+function requestReopen () {
+    execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { timeout: 4000 })
+}
+
+async function verifyQuietWindow (target) {
+    if (environment.COPORT_TEST_HEADLESS !== '1') {
+        return
+    }
+    const state = await evaluate(target, `(() => {
+        const window = require('@electron/remote').getCurrentWindow()
+        return { visible: window.isVisible(), focused: window.isFocused() }
+    })()`)
+    assert.deepEqual(state, { visible: false, focused: false })
+    return state
 }
 
 async function readyWindow (port) {
@@ -327,7 +343,7 @@ async function exerciseGeometry (port, target) {
             console.log(JSON.stringify({ case: 'geometry-write-detached', reply: detachedReply }))
             await waitFor(() => readFile(join(run, 'geometry-write-detached'), 'utf8').then(() => true))
         }
-        execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { timeout: 4000 })
+        requestReopen()
         const next = await readyWindow(port)
         assert.notEqual(next.id, oldTarget.id)
         await setFixtureSize(next, cols, rows)
@@ -384,7 +400,7 @@ async function exerciseGeometry (port, target) {
     await evaluate(target, 'setTimeout(() => require("@electron/remote").getCurrentWindow().close(), 100); true')
     await waitFor(async () => !await renderer(port))
     await externalOpen('external-after-window')
-    execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { timeout: 4000 })
+    requestReopen()
     target = await readyWindow(port)
     await quit(target)
     assert.equal(countFds(), 0)
@@ -422,7 +438,7 @@ async function exerciseSplitAttach (port, target) {
         await evaluate(target, 'setTimeout(() => require("@electron/remote").getCurrentWindow().close(), 100); true')
         await waitFor(async () => !await renderer(port))
         assert.equal(countFds(app.pid), 1)
-        execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { timeout: 4000 })
+        requestReopen()
         const next = await readyWindow(port)
         assert.notEqual(next.id, target.id)
         target = next
@@ -678,9 +694,10 @@ try {
             console.log(JSON.stringify({ case: 'mcp-detached-read', session_id: joined.session_id }))
         }
 
-        execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { stdio: 'inherit', timeout: 4000 })
+        requestReopen()
         const reopened = await readyWindow(port)
         assert.notEqual(reopened.id, target.id)
+        const reopenedWindow = await verifyQuietWindow(reopened)
         const reused = await openProfile(reopened, profileName, 57600)
         assert.equal(reused.ok, true)
         assert.equal(reused.result.generation, initial.result.generation)
@@ -691,6 +708,20 @@ try {
                 attach.displayFrames?.join('').includes('434f504f52542d534e415053484f541b5b356e'))`
             : `coportCapture.attaches.some(attach => attach.snapshot.includes('COPORT-SNAPSHOT'))`
         assert.equal(await evaluate(reopened, replayed), true)
+        const viewReuse = await evaluate(reopened, `(async () => {
+            const ipc = require('electron').ipcRenderer
+            const windowId = require('@electron/remote').getCurrentWindow().id
+            ipc.once('coport-serial:focus', (_, event) => { window.coportFocusedGeneration = event.generation })
+            const reply = await ipc.invoke('coport-serial:ensure', {
+                config: { port: ${JSON.stringify(device)}, baudrate: 57600 }, reveal: true, windowId, cols: 80, rows: 24,
+            })
+            return { reply, windowId }
+        })()`)
+        assert.equal(viewReuse.reply.ok, true, JSON.stringify(viewReuse.reply))
+        assert.deepEqual(viewReuse.reply.result.focus, { windowId: viewReuse.windowId, tabId: reused.result.generation })
+        await waitFor(() => evaluate(reopened, `window.coportFocusedGeneration === ${JSON.stringify(reused.result.generation)}`))
+        const reusedWindow = await verifyQuietWindow(reopened)
+        console.log(JSON.stringify({ case: 'profile-reuse', reopenedWindow, reusedWindow, rendererFocusDelivered: true }))
         if (!hexMonitor) {
             console.log(JSON.stringify({ case: 'profile-reopened' }))
             await delay(280)
@@ -700,7 +731,7 @@ try {
             .find(button => button.textContent.trim() === 'Disconnect').click()`)
         await waitFor(() => countFds(app.pid) === 0)
         assert.deepEqual(await tool('write_serial', { data: 'stale\r' }), {
-            error: { code: 'channel_lost', message: 'Tabby terminal is unavailable', retryable: true },
+            error: { code: 'channel_lost', message: 'Coport terminal is unavailable', retryable: true },
         })
         assert.equal((await tool('prepare_shell')).error.code, 'channel_lost')
         assert.equal((await tool('exec', { command: 'true' })).error.code, 'channel_lost')
@@ -760,7 +791,7 @@ try {
         assert.equal(countFds(app.pid), 0)
         assert.equal(await evaluate(restarted.target, 'document.querySelectorAll("serial-tab").length'), 0)
         await quit(restarted.target)
-        console.log(JSON.stringify({ case: 'lifecycle', closeRetainsFd: true, dockReopen: true,
+        console.log(JSON.stringify({ case: 'lifecycle', closeRetainsFd: true, reopenedVia: 'activate',
             replayedHistory: true, hexMonitor, generation: reused.result.generation, disconnectFds: 0, quitFds: 0, restartFds: 0 }))
     }
 } finally {

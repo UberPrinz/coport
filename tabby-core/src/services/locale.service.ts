@@ -4,53 +4,14 @@ import { TranslateService, MissingTranslationHandler } from '@ngx-translate/core
 import { TranslateMessageFormatCompiler } from 'ngx-translate-messageformat-compiler'
 
 import localeENUS from '@angular/common/locales/en'
-import localeENGB from '@angular/common/locales/en-GB'
-import localeAF from '@angular/common/locales/af'
-import localeBG from '@angular/common/locales/bg'
-import localeCS from '@angular/common/locales/cs'
-import localeDA from '@angular/common/locales/da'
-import localeDE from '@angular/common/locales/de'
-import localeES from '@angular/common/locales/es'
-import localeFR from '@angular/common/locales/fr'
-import localeHR from '@angular/common/locales/hr'
-import localeID from '@angular/common/locales/id'
-import localeIT from '@angular/common/locales/it'
-import localeJA from '@angular/common/locales/ja'
-import localeKO from '@angular/common/locales/ko'
-import localePL from '@angular/common/locales/pl'
-import localePT from '@angular/common/locales/pt'
-import localeRU from '@angular/common/locales/ru'
-import localeSRSP from '@angular/common/locales/sr-Cyrl'
-import localeSV from '@angular/common/locales/sv'
-import localeTR from '@angular/common/locales/tr'
-import localeUK from '@angular/common/locales/uk'
 import localeZH from '@angular/common/locales/zh'
 import { Observable, Subject } from 'rxjs'
 import { distinctUntilChanged } from 'rxjs/operators'
 import { ConfigService } from './config.service'
 import { LogService, Logger } from './log.service'
+import { COPORT_LANGUAGES, isCoportLanguage, resolveCoportLanguage } from '../utils/coportLocale'
 
 registerLocaleData(localeENUS)
-registerLocaleData(localeENGB)
-registerLocaleData(localeAF)
-registerLocaleData(localeBG)
-registerLocaleData(localeCS)
-registerLocaleData(localeDA)
-registerLocaleData(localeDE)
-registerLocaleData(localeES)
-registerLocaleData(localeFR)
-registerLocaleData(localeHR)
-registerLocaleData(localeID)
-registerLocaleData(localeIT)
-registerLocaleData(localeJA)
-registerLocaleData(localeKO)
-registerLocaleData(localePL)
-registerLocaleData(localePT)
-registerLocaleData(localeRU)
-registerLocaleData(localeSRSP)
-registerLocaleData(localeSV)
-registerLocaleData(localeTR)
-registerLocaleData(localeUK)
 registerLocaleData(localeZH)
 
 function flattenMessageFormatTranslation (po: any) {
@@ -79,104 +40,7 @@ export class CustomMissingTranslationHandler extends MissingTranslationHandler {
 export class LocaleService {
     private logger: Logger
 
-    static allLanguages = [
-        {
-            code: 'af-ZA',
-            name: 'Afrikaans',
-        },
-        {
-            code: 'id-ID',
-            name: 'Bahasa Indonesia',
-        },
-        {
-            code: 'cs-CZ',
-            name: 'Čeština',
-        },
-        {
-            code: 'da-DK',
-            name: 'Dansk',
-        },
-        {
-            code: 'de-DE',
-            name: 'Deutsch',
-        },
-        {
-            code: 'en-GB',
-            name: 'English (UK)',
-        },
-        {
-            code: 'en-US',
-            name: 'English (US)',
-        },
-        {
-            code: 'es-ES',
-            name: 'Español',
-        },
-        {
-            code: 'fr-FR',
-            name: 'Français',
-        },
-        {
-            code: 'hr-HR',
-            name: 'Hrvatski',
-        },
-        {
-            code: 'it-IT',
-            name: 'Italiano',
-        },
-        {
-            code: 'pl-PL',
-            name: 'Polski',
-        },
-        {
-            code: 'pt-PT',
-            name: 'Português',
-        },
-        {
-            code: 'pt-BR',
-            name: 'Português do Brasil',
-        },
-        {
-            code: 'sv-SE',
-            name: 'Svenska',
-        },
-        {
-            code: 'tr-TR',
-            name: 'Türkçe',
-        },
-        {
-            code: 'bg-BG',
-            name: 'Български',
-        },
-        {
-            code: 'ru-RU',
-            name: 'Русский',
-        },
-        {
-            code: 'sr-SP',
-            name: 'Српски',
-        },
-        {
-            code: 'uk-UA',
-            name: 'Українська',
-        },
-        {
-            code: 'ja-JP',
-            name: '日本語',
-        },
-        {
-            code: 'ko-KR',
-            name: '한국어',
-        },
-        {
-            code: 'zh-CN',
-            name: '中文（简体）',
-        },
-        {
-            code: 'zh-TW',
-            name: '中文 (繁體)',
-        },
-    ]
+    static allLanguages = COPORT_LANGUAGES
 
     get localeChanged$ (): Observable<string> {
         return this.localeChanged.pipe(distinctUntilChanged())
@@ -198,12 +62,6 @@ export class LocaleService {
         config.ready$.subscribe(() => {
             this.refresh()
         })
-
-        const d = new Date()
-        if (d.getMonth() === 3 && d.getDate() === 1) {
-            LocaleService.allLanguages.find(x => x.code === 'en-US')!.name = 'English (simplified)'
-            LocaleService.allLanguages.find(x => x.code === 'en-GB')!.name = 'English (traditional)'
-        }
     }
 
     private patchTranslateService (translate: TranslateService) {
@@ -213,7 +71,7 @@ export class LocaleService {
         // eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
         translate.getParsedResult = function (translations: any, key: any, interpolateParams?: any): any {
             if (!this._defaultTranslation) {
-                const po = require(`../../../locale/en-US.po`)
+                const po = require('../../../locale/en-US.po')
                 this._defaultTranslation = flattenMessageFormatTranslation(po)
             }
             this.translations[this.defaultLang][key] ??= this.compiler.compile(
@@ -225,32 +83,38 @@ export class LocaleService {
     }
 
     refresh (): void {
-        let lang = this.config.store.language
-        if (!lang) {
-            for (const systemLanguage of navigator.languages) {
-                if (!lang && LocaleService.allLanguages.some(x => x.code === systemLanguage)) {
-                    lang = systemLanguage
-                }
-            }
+        const configured: string | null = this.config.store.language ?? null
+        const navigatorLanguages = Array.isArray(navigator.languages) ? navigator.languages : []
+        const resolved = resolveCoportLanguage(configured, navigatorLanguages)
+        const logLine = `[coport-locale] configured=${configured ?? 'null'} navigator=${JSON.stringify(navigatorLanguages.slice(0, 3))} resolved=${resolved.code} reason=${resolved.reason}`
+        if (resolved.reason === 'fallback') {
+            this.logger.warn(logLine)
+        } else {
+            this.logger.debug(logLine)
         }
-        lang ??= 'en-US'
-        this.setLocale(lang)
+        this.setLocale(resolved.code)
     }
 
     async setLocale (lang: string): Promise<void> {
-        if (!this.translate.langs.includes(lang)) {
-            this.translate.addLangs([lang])
+        const safeLang = isCoportLanguage(lang) ? lang : 'en-US'
+        if (safeLang !== lang) {
+            this.logger.warn(`[coport-locale] configured=${lang} navigator=[] resolved=en-US reason=fallback`)
+        }
+        if (!this.translate.langs.includes(safeLang)) {
+            this.translate.addLangs([safeLang])
 
-            const po = require(`../../../locale/${lang}.po`)
+            const po = safeLang === 'zh-CN'
+                ? require('../../../locale/zh-CN.po')
+                : require('../../../locale/en-US.po')
             const translation = flattenMessageFormatTranslation(po)
-            this.translate.setTranslation(lang, translation)
+            this.translate.setTranslation(safeLang, translation)
         }
 
-        this.translate.setDefaultLang(lang)
+        this.translate.setDefaultLang(safeLang)
 
-        this.locale = lang
-        this.localeChanged.next(lang)
-        this.logger.debug('Setting language to', lang)
+        this.locale = safeLang
+        this.localeChanged.next(safeLang)
+        this.logger.debug('Setting language to', safeLang)
     }
 
     getLocale (): string {

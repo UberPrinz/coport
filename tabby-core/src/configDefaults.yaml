@@ -40,7 +40,6 @@ profileDefaults:
   ssh:
     disableDynamicTitle: true
 recoverTabs: true
-enableAnalytics: false # coport: Disable analytics by default.
 enableWelcomeTab: true
 electronFlags: []
 enableAutomaticUpdates: false # coport: Updates are managed outside the application.

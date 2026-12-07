@@ -50,3 +50,5 @@ export { LocaleService, TabbyFormatedDatePipe } from '../services/locale.service
 export { TranslateService } from '@ngx-translate/core'
 export * from '../utils'
 export { UTF8Splitter } from '../utfSplitter'
+
+export { COPORT_LINKS } from '../coportLinks'

@@ -1,4 +1,3 @@
-import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 
 export async function waitFor (callback, timeout = 12000) {
@@ -22,33 +21,66 @@ export async function renderer (port) {
 }
 
 export async function devtools (target, method, params, commandTimeout = 3000) {
+    const connection = await watch(target)
+    try {
+        return await connection.send(method, params, commandTimeout)
+    } finally {
+        connection.close()
+    }
+}
+
+export async function watch (target, onEvent = () => {}) {
     const socket = new WebSocket(target.webSocketDebuggerUrl)
+    const pending = new Map()
+    let nextId = 0
+    let failure
+    function fail (error) {
+        failure ??= error
+        for (const { reject } of pending.values()) reject(failure)
+    }
+    socket.addEventListener('error', () => fail(new Error('Renderer connection failed')))
+    socket.addEventListener('close', () => fail(new Error('Renderer connection closed')))
+    socket.addEventListener('message', ({ data }) => {
+        const message = JSON.parse(data)
+        if (message.method) {
+            onEvent(message)
+            return
+        }
+        const reply = pending.get(message.id)
+        if (message.error) reply?.reject(new Error(JSON.stringify(message.error)))
+        else reply?.resolve(message.result)
+    })
     let timeout
     try {
-        await Promise.race([
-            once(socket, 'open'),
-            delay(2000).then(() => { throw new Error('Renderer connection timed out') }),
-        ])
-        const response = new Promise((resolve, reject) => {
-            timeout = setTimeout(() => reject(new Error('Renderer command timed out')), commandTimeout)
-            socket.addEventListener('message', ({ data }) => {
-                const message = JSON.parse(data)
-                if (message.id === 1) {
-                    if (message.error) {
-                        reject(new Error(JSON.stringify(message.error)))
-                    } else {
-                        resolve(message.result)
-                    }
-                }
-            })
-            socket.addEventListener('error', reject, { once: true })
-            socket.addEventListener('close', () => reject(new Error('Renderer connection closed')), { once: true })
+        await new Promise((resolve, reject) => {
+            timeout = setTimeout(() => reject(new Error('Renderer connection timed out')), 2000)
+            socket.addEventListener('open', resolve, { once: true })
+            socket.addEventListener('error', () => reject(failure), { once: true })
+            socket.addEventListener('close', () => reject(failure), { once: true })
         })
-        socket.send(JSON.stringify({ id: 1, method, params }))
-        return await response
+    } catch (error) {
+        socket.close()
+        throw error
     } finally {
         clearTimeout(timeout)
-        socket.close()
+    }
+    return {
+        async send (method, params, commandTimeout = 3000) {
+            if (failure) throw failure
+            const id = ++nextId
+            let timeout
+            try {
+                return await new Promise((resolve, reject) => {
+                    pending.set(id, { resolve, reject })
+                    timeout = setTimeout(() => reject(new Error(`Renderer command timed out: ${method}`)), commandTimeout)
+                    socket.send(JSON.stringify({ id, method, params }))
+                })
+            } finally {
+                clearTimeout(timeout)
+                pending.delete(id)
+            }
+        },
+        close: () => socket.close(),
     }
 }
 

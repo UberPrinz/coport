@@ -29,7 +29,7 @@ interface View {
     resize: (size: TerminalSize) => Promise<void>
 }
 
-export function installSerialIpc (manager: SessionManager, store: SerialSettingsStore): (sender: WebContents, generation: string) => { signal: AbortSignal, session: SerialSession } {
+export function installSerialIpc (manager: SessionManager, store: SerialSettingsStore, testHeadless = false): (sender: WebContents, generation: string) => { signal: AbortSignal, session: SerialSession } {
     const views = new Map<string, View>()
 
     const pendingViews = new Map<string, { sender: WebContents, cancelled: boolean }>()
@@ -215,11 +215,13 @@ export function installSerialIpc (manager: SessionManager, store: SerialSettings
             const existing = views.get(generation)
             if (existing && !existing.window.isDestroyed()) {
                 await manager.release(generation, token)
-                if (existing.window.isMinimized()) {
-                    existing.window.restore()
+                if (!testHeadless) {
+                    if (existing.window.isMinimized()) {
+                        existing.window.restore()
+                    }
+                    existing.window.show()
+                    existing.window.focus()
                 }
-                existing.window.show()
-                existing.window.focus()
                 existing.sender.send('coport-serial:focus', { generation })
                 await store.save({ ...session.config, port: session.path })
                 return { ...result, focus: { windowId: existing.window.id, tabId: generation } }

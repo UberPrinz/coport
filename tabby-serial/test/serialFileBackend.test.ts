@@ -21,6 +21,7 @@ import {
 import type { SerialFileInvoker } from '../src/serialFileBackend.ts'
 
 const platformModuleUrl = new URL('../../tabby-core/src/api/platform.ts', import.meta.url).href
+const coportLinksModuleUrl = new URL('../../tabby-core/src/coportLinks.ts', import.meta.url).href
 const contextMenuModuleUrl = new URL('../../tabby-ssh/src/api/contextMenu.ts', import.meta.url).href
 
 nodeModule.registerHooks({
@@ -46,6 +47,7 @@ nodeModule.registerHooks({
                 shortCircuit: true,
                 source: `
                     export { FileTransfer, FileDownload, DirectoryDownload, FileUpload, DirectoryUpload, PlatformService } from ${JSON.stringify(platformModuleUrl)}
+                    export { COPORT_LINKS } from ${JSON.stringify(coportLinksModuleUrl)}
                     export class BaseComponent {}
                     export class SubscriptionContainer {
                         constructor () { this.subscriptions = [] }

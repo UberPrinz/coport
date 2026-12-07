@@ -13,8 +13,10 @@ import { pluginManager } from './pluginManager'
 import { PTYManager } from './pty'
 import { logMainError } from './errors'
 import { acceptsExternalOpen, deliverToOpenWindow } from './coport/openPathQueue'
+import { buildHelpMenu } from './coport/helpMenu'
+import type { CoportUrlSource } from './urlHandler'
 
-type ExternalOpenSource = 'open-file' | 'second-instance'
+type ExternalOpenSource = 'open-file' | 'open-url' | 'second-instance'
 
 export class Application {
     private tray?: Tray
@@ -26,7 +28,7 @@ export class Application {
     userPluginsPath: string
 
     // eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
-    constructor (private configStore: any) {
+    constructor (private configStore: any, public readonly testHeadless = false) {
         remote.initialize()
         this.ptyManager.init(this)
 
@@ -147,6 +149,9 @@ export class Application {
                 this.enableTray()
             }
         })
+        if (this.testHeadless) {
+            this.enableTray()
+        }
         window.closed$.subscribe(() => {
             this.windows = this.windows.filter(x => x !== window)
             if (!this.windows.some(x => x.isMainWindow)) {
@@ -221,6 +226,12 @@ export class Application {
             return
         }
 
+        const tooltip = `${app.name} ${app.getVersion()}`
+        if (this.testHeadless) {
+            console.info('[coport-test] tray tooltip:', tooltip)
+            return
+        }
+
         if (process.platform === 'darwin') {
             this.tray = new Tray(`${app.getAppPath()}/assets/tray-darwinTemplate.png`)
             this.tray.setPressedImage(`${app.getAppPath()}/assets/tray-darwinHighlightTemplate.png`)
@@ -239,7 +250,7 @@ export class Application {
             this.tray.setContextMenu(contextMenu)
         }
 
-        this.tray.setToolTip(`${app.name} ${app.getVersion()}`) // coport: Use the packaged product name.
+        this.tray.setToolTip(tooltip)
     }
 
     disableTray (): void {
@@ -255,6 +266,9 @@ export class Application {
     }
 
     private shouldRegisterGlobalHotkeys (): boolean {
+        if (this.testHeadless) {
+            return false
+        }
         const hotkeyMode = this.configStore.hacks?.globalHotkey
         if (hotkeyMode != null) {
             return !hotkeyMode
@@ -310,6 +324,9 @@ export class Application {
     }
 
     focus (): void {
+        if (this.testHeadless) {
+            return
+        }
         for (const window of this.windows) {
             window.present()
         }
@@ -325,12 +342,13 @@ export class Application {
         secondInstance: boolean,
         source?: ExternalOpenSource,
         options?: WindowOptions,
+        urlSource?: CoportUrlSource,
     ): Promise<void> {
         const { parsed } = await deliverToOpenWindow(() => this.selectOpenWindow(options), async window => {
             if (source) {
                 await window.present()
             }
-            const delivery = await window.tryPassCliArguments(argv, cwd, secondInstance)
+            const delivery = await window.tryPassCliArguments(argv, cwd, secondInstance, urlSource ?? (source === 'open-url' ? source : undefined))
             if (delivery && !source) {
                 window.focus()
             }
@@ -406,17 +424,7 @@ export class Application {
                     { role: 'front' },
                 ],
             },
-            {
-                role: 'help',
-                submenu: [
-                    {
-                        label: 'Website',
-                        click () {
-                            shell.openExternal('https://eugeny.github.io/tabby')
-                        },
-                    },
-                ],
-            },
+            buildHelpMenu(url => shell.openExternal(url)),
         ]
 
         if (process.env.TABBY_DEV) {

@@ -19,7 +19,7 @@ class Client:
         self.buffer = b''
         self.selector = selectors.DefaultSelector()
         self.selector.register(self.process.stdout, selectors.EVENT_READ)
-        self.request('initialize', {'protocolVersion':'2025-06-18', 'capabilities':{}, 'clientInfo': {'name':name,'version':'1'}})
+        self.initialize_result = self.request('initialize', {'protocolVersion':'2025-06-18', 'capabilities':{}, 'clientInfo': {'name':name,'version':'1'}})
         self.send({'jsonrpc':'2.0','method':'notifications/initialized'})
 
     def send(self, value, fragment=False):

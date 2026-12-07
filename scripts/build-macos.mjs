@@ -2,12 +2,15 @@
 /* eslint-disable @typescript-eslint/prefer-nullish-coalescing */
 import { build as builder } from 'electron-builder'
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
+import { basename, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import * as vars from './vars.mjs'
 
-const isTag = (process.env.GITHUB_REF || '').startsWith('refs/tags/')
-
 process.env.ARCH = process.env.ARCH || process.arch
+const outputDir = resolve(process.env.COPORT_BUILD_OUTPUT || 'dist')
 
 // coport: This fork ships ad-hoc signed macOS packages, including PR builds.
 for (const name of ['CSC_LINK', 'CSC_KEY_PASSWORD', 'CSC_NAME']) {
@@ -32,7 +35,7 @@ builder({
             version: vars.version,
         },
         forceCodeSigning: true,
-        ...(process.env.COPORT_BUILD_OUTPUT ? { directories: { output: process.env.COPORT_BUILD_OUTPUT } } : {}),
+        directories: { output: outputDir },
         ...(process.env.COPORT_ELECTRON_DIST ? { electronDist: process.env.COPORT_ELECTRON_DIST } : {}),
         mac: {
             identity: '-',
@@ -40,15 +43,21 @@ builder({
             notarize: false,
         },
         npmRebuild: process.env.ARCH !== 'arm64',
-        publish: process.env.KEYGEN_TOKEN ? [
-            vars.keygenConfig,
-            {
-                provider: 'github',
-                channel: `latest-${process.env.ARCH}`,
-            },
-        ] : undefined,
     },
-    publish: (process.env.KEYGEN_TOKEN && isTag) ? 'always' : 'never',
+    publish: 'never',
+}).then(async artifacts => {
+    const files = artifacts.map(file => basename(file)).filter(file => /\.(dmg|zip)$/.test(file)).sort()
+    if (files.length !== 2 || !files[0].endsWith('.dmg') || !files[1].endsWith('.zip')) {
+        throw new Error(`Expected one .dmg and one .zip in ${outputDir}, got ${files.join(', ')}`)
+    }
+    const lines = await Promise.all(files.map(async file => {
+        const hash = createHash('sha256')
+        for await (const chunk of createReadStream(join(outputDir, file))) {
+            hash.update(chunk)
+        }
+        return `${hash.digest('hex')}  ${file}\n`
+    }))
+    await writeFile(join(outputDir, 'SHA256SUMS.txt'), lines.join(''))
 }).catch(e => {
     console.error(e)
     process.exit(1)

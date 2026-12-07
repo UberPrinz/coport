@@ -22,7 +22,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='cp-cold-', dir='/tmp') as work:
         directory = Path(work).resolve()
         endpoint = directory/'mcp.sock'
-        env = dict(os.environ, COPORT_TEST_SOCKET=str(endpoint), COPORT_TEST_AUTOSTART_APP=str(bundle), TABBY_PLUGINS='')
+        env = dict(os.environ, COPORT_TEST_HEADLESS=os.environ.get('COPORT_TEST_HEADLESS', '1'), COPORT_TEST_SOCKET=str(endpoint), COPORT_TEST_AUTOSTART_APP=str(bundle), TABBY_PLUGINS='')
         for key in ('ELECTRON_RUN_AS_NODE', 'TABBY_DEV'):
             env.pop(key, None)
         client = None

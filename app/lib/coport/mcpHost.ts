@@ -1,3 +1,4 @@
+import { app } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from 'node:fs'
 import { createConnection, createServer, Server as Listener, Socket } from 'node:net'
@@ -303,7 +304,9 @@ export class McpHost {
     private accept (socket: Socket): void {
         this.sockets.add(socket)
         const connection = new McpConnection(this.sessions, this.adb)
-        const server = new Server({ name: 'Coport', version: '1.0.0' }, { capabilities: { tools: {} } })
+        // Node fixtures use the electron npm package without an Electron app instance.
+        const runtimeApp = app as Partial<typeof app> | undefined
+        const server = new Server({ name: 'Coport', version: runtimeApp?.getVersion?.() ?? '0.1.0' }, { capabilities: { tools: {} } })
         server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }))
         server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
             const structuredContent = await connection.call(params.name, params.arguments ?? {})

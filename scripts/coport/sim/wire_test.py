@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
+import plistlib
 import pty
 import re
 import select
@@ -118,7 +119,7 @@ def check_foreign_peer(directory, endpoint):
         endpoint.chmod(0o600)
         directory.chmod(0o700)
 
-def check_tools(env, directory, pid):
+def check_tools(env, directory, pid, version):
     fixture = json.loads(Path(__file__).with_name('swift-mcp.json').read_text())
     with_clients = []
     master, slave = pty.openpty()
@@ -130,6 +131,7 @@ def check_tools(env, directory, pid):
     try:
         client = Client("coport-m2-wire", env=env)
         with_clients.append(client)
+        assert client.initialize_result['serverInfo'] == {'name': 'Coport', 'version': version}
         assert client.request('tools/list')['tools'] == fixture["tools"]
         samples = {
             "read_terminal": {"max_lines": 1},
@@ -227,7 +229,8 @@ def check_tools(env, directory, pid):
         wait_for(all_replies, seconds=3)
         assert written[:enqueued] == b"q" * enqueued
 
-        print(json.dumps({"tools": list(samples), "swiftFieldParity": True, "fragmented": True,
+        print(json.dumps({"serverInfo": client.initialize_result["serverInfo"],
+                          "tools": list(samples), "swiftFieldParity": True, "fragmented": True,
                           "configConflict": True, "aliasFds": 1, "orphanBlockedMs": round(elapsed, 2),
                           "rebindKeepsSameOwner": True,
                           "longPollConcurrent": True, "terminalRepliesUnderBackpressure": 40}), flush=True)
@@ -246,7 +249,7 @@ def isolated_host(bundle):
     with tempfile.TemporaryDirectory(prefix='cp-wire-', dir='/tmp') as work:
         directory = Path(work).resolve()
         endpoint = directory/'mcp.sock'
-        env = dict(os.environ, COPORT_TEST_SOCKET=str(endpoint), TABBY_PLUGINS='')
+        env = dict(os.environ, COPORT_TEST_HEADLESS=os.environ.get('COPORT_TEST_HEADLESS', '1'), COPORT_TEST_SOCKET=str(endpoint), TABBY_PLUGINS='')
         for key in ('COPORT_TEST_AUTOSTART_APP', 'ELECTRON_RUN_AS_NODE', 'TABBY_DEV'):
             env.pop(key, None)
         # Create an owned stale inode before launching the app.
@@ -436,9 +439,11 @@ def check_session_limit(env):
 
 def main():
     bundle = Path(sys.argv[1]).resolve()
+    with (bundle / "Contents/Info.plist").open("rb") as info:
+        version = plistlib.load(info)["CFBundleShortVersionString"]
     with isolated_host(bundle) as (directory, endpoint, pid, env):
         check_socket(bundle, directory, endpoint, pid, env)
-        check_tools(env, directory, pid)
+        check_tools(env, directory, pid, version)
         check_legacy_batch(endpoint)
         check_saturated_disconnect(endpoint)
         if "--foreign-uid" in sys.argv[2:]:

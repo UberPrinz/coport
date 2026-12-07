@@ -129,7 +129,7 @@ async function launchNative (overrides, paths, ...argv) {
 
 async function nativeOpen (...paths) {
     const before = await nativeDispatches()
-    await exec('/usr/bin/open', ['-a', bundle, ...paths])
+    await exec('/usr/bin/open', ['-g', '-a', bundle, ...paths])
     const received = await waitFor(async () => {
         const batches = await nativeDispatches()
         return batches.length > before.length && batches
@@ -467,6 +467,7 @@ finally:
         ],
     }))
     const overrides = {
+        COPORT_TEST_HEADLESS: process.env.COPORT_TEST_HEADLESS ?? '1',
         COPORT_TEST_ADB: adb, COPORT_TEST_SOCKET: endpoint, COPORT_TEST_DOWNLOADS_DIR: downloads,
         COPORT_TEST_SERVICES_DIR: services, TABBY_PLUGINS: '',
     }
@@ -509,10 +510,18 @@ finally:
     await nativeOpen(paths.wake)
     await connectRenderer(port)
     await proofCwd(paths.wake)
-    await until(() => require('@electron/remote').getCurrentWindow().isVisible())
+    const windowState = await call(() => {
+        const window = require('@electron/remote').getCurrentWindow()
+        return { visible: window.isVisible(), focusable: window.isFocusable(), focused: window.isFocused() }
+    })
+    if (overrides.COPORT_TEST_HEADLESS === '1') {
+        assert.deepEqual(windowState, { visible: false, focusable: false, focused: false })
+    } else {
+        await until(() => require('@electron/remote').getCurrentWindow().isVisible())
+    }
     await serialRoundTrip('after wake')
     assert.equal((await tool('open_serial', { path: serial })).session_id, session.session_id)
-    console.log(`B passed: native open-file woke zero-window background instance, visible afterwards, two serial round trips in session ${session.session_id}`)
+    console.log(`B passed: native open-file woke zero-window background instance, renderer ready afterwards, two serial round trips in session ${session.session_id}`)
 
     phase = 'C: file fallback and batch limit'
     const warmWindow = page.id

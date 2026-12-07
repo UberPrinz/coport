@@ -24,7 +24,7 @@ interface ParserConfig {
 
 export function createParserConfig (version?: string): ParserConfig {
     return {
-        usage: 'tabby [command] [arguments]',
+        usage: 'coport [command] [arguments]',
         commands: [
             {
                 command: 'open [directory...]',
@@ -110,7 +110,7 @@ function applyOptionsToYargs (yargsInstance: any, options: Record<string, YargsO
 }
 
 function createParserFromConfig (config: ParserConfig) {
-    let parser = createYargs().usage(config.usage)
+    let parser = createYargs().scriptName('coport').usage(config.usage)
     config.commands.forEach(cmd => {
         const builder = (yargsInstance: any) => {
             let instance = yargsInstance
@@ -142,4 +142,16 @@ export function parseArgs (argv: string[], cwd: string, version?: string): any {
         delete parsed['--']
     }
     return parsed
+}
+
+export function renderCliHelp (version?: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+        createParserFromConfig(createParserConfig(version)).exitProcess(false).parse(['--help'], (error: Error | null, _argv: unknown, output: string) => {
+            if (error) {
+                reject(error)
+            } else {
+                resolve(output)
+            }
+        })
+    })
 }

@@ -13,6 +13,7 @@ import 'dotenv/config'
 process.env.TABBY_PLUGINS ??= ''
 // coport: Explicit user-data overrides isolate config, caches, plugins and IPC.
 const isolatedDir = app.commandLine.getSwitchValue('user-data-dir')
+const testHeadless = !!isolatedDir && process.env.COPORT_TEST_HEADLESS === '1'
 if (isolatedDir) {
     const directory = resolve(isolatedDir)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -22,10 +23,9 @@ if (isolatedDir) {
 process.env.TABBY_CONFIG_DIRECTORY ??= app.getPath('userData')
 
 process.setSourceMapsEnabled(true)
-import './sentry'
 import './lru'
 import { parseArgs } from './cli'
-import { isTabbyURL } from './urlHandler'
+import { COPORT_URL_SCHEME, isCoportURL, isLegacyTabbyURL } from './urlHandler'
 import { Application } from './app'
 import electronDebug from 'electron-debug'
 import { loadConfig } from './config'
@@ -50,13 +50,17 @@ let configStore: any
 try {
     configStore = loadConfig()
 } catch (err) {
-    dialog.showErrorBox('Could not read config', err.message)
+    if (testHeadless) {
+        logMainError('Could not read config', err)
+    } else {
+        dialog.showErrorBox('Could not read config', err.message)
+    }
     app.exit(1)
 }
 
 process.mainModule = module
 
-const application = new Application(configStore)
+const application = new Application(configStore, testHeadless)
 const serial = new SessionManager()
 const adb = new AdbService(isolatedDir ? process.env.COPORT_TEST_ADB : undefined, configStore?.terminal?.environment)
 const mcp = process.platform === 'darwin'
@@ -91,16 +95,33 @@ app.on('will-quit', event => {
     }
 })
 
-// Register tabby:// URL scheme
 // coport: Isolated runs leave the host URL handler untouched.
-if (!isolatedDir) {
-    if (process.defaultApp) {
-        if (process.argv.length >= 2) {
-            app.setAsDefaultProtocolClient('tabby', process.execPath, [process.argv[1]])
+if (isolatedDir) {
+    console.info('[coport-protocol] skipped=isolated')
+} else {
+    let registered = false
+    try {
+        if (!process.defaultApp) {
+            registered = app.setAsDefaultProtocolClient(COPORT_URL_SCHEME)
+        } else if (process.argv.length >= 2) {
+            registered = app.setAsDefaultProtocolClient(COPORT_URL_SCHEME, process.execPath, [process.argv[1]])
         }
-    } else {
-        app.setAsDefaultProtocolClient('tabby')
+    } catch {
+        // Protocol registration is best effort.
     }
+    console.info(`[coport-protocol] register scheme=${COPORT_URL_SCHEME} ok=${registered}`)
+
+    let wasDefault = false
+    let removed = false
+    try {
+        wasDefault = app.isDefaultProtocolClient('tabby')
+        if (wasDefault) {
+            removed = app.removeAsDefaultProtocolClient('tabby')
+        }
+    } catch {
+        // An OS error must not block startup.
+    }
+    console.info(`[coport-protocol] legacy scheme=tabby wasDefault=${wasDefault} removed=${removed}`)
 }
 
 ipcMain.on('app:new-window', () => {
@@ -111,7 +132,7 @@ process.on('uncaughtException', err => {
     application.broadcast('uncaughtException', err)
 })
 
-if (argv.d) {
+if (argv.d && !testHeadless) {
     electronDebug({
         isEnabled: true,
         showDevTools: true,
@@ -120,6 +141,7 @@ if (argv.d) {
 }
 
 const pendingOpenPaths = createPendingOpenPaths()
+let initialOpenUrl: string | undefined = undefined
 let initialCliDispatched = false
 let finishStartup: (() => void) | undefined = undefined
 const startupComplete = new Promise<void>(done => { finishStartup = done })
@@ -140,19 +162,24 @@ const openFiles = createOpenFileBatcher(paths => {
 
 async function start (): Promise<void> {
     if (process.platform === 'darwin') {
-        app.dock?.setMenu(Menu.buildFromTemplate([
-            {
-                label: 'New window',
-                click () {
-                    void application.newWindow()
+        if (testHeadless) {
+            app.dock?.hide()
+        } else {
+            app.dock?.setMenu(Menu.buildFromTemplate([
+                {
+                    label: 'New window',
+                    click () {
+                        void application.newWindow()
+                    },
                 },
-            },
-        ]))
+            ]))
+        }
     }
 
     try {
         application.init()
-        stopSerialTransfers = installSerialFileIpc(installSerialIpc(serial, new SerialSettingsStore(join(app.getPath('userData'), 'coport-serial-settings.json'))))
+        const serialSettings = new SerialSettingsStore(join(app.getPath('userData'), 'coport-serial-settings.json'))
+        stopSerialTransfers = installSerialFileIpc(installSerialIpc(serial, serialSettings, testHeadless))
         stopAdbTransfers = installAdbIpc(adb)
         installFilePanelStateIpc()
         installLocalDirectoryIpc(isolatedDir)
@@ -173,12 +200,14 @@ async function start (): Promise<void> {
         const options = { hidden: argv.hidden }
         await application.ensureWindowReady(options)
         await openFiles.whenIdle()
-        const { initialPaths, followUpPaths } = pendingOpenPaths.take(!!argv._.length || process.argv.some(isTabbyURL))
+        const { initialPaths, followUpPaths } = pendingOpenPaths.take(!!argv._.length || process.argv.some(isCoportURL) || process.argv.some(isLegacyTabbyURL))
         initialCliDispatched = true
         if (initialPaths.length) {
             await application.dispatchCliArguments(createOpenDirectoryArgv(initialPaths), cwd, false, 'open-file', options)
         } else {
-            await application.dispatchCliArguments(process.argv, cwd, false, undefined, options)
+            const urlSource = initialOpenUrl === (process.argv.find(isCoportURL) ?? process.argv.find(isLegacyTabbyURL)) && initialOpenUrl !== undefined
+                ? 'open-url' : 'argv'
+            await application.dispatchCliArguments(process.argv, cwd, false, undefined, options, urlSource)
         }
         if (followUpPaths.length) {
             await application.dispatchCliArguments(createOpenDirectoryArgv(followUpPaths), cwd, true, 'open-file', options)
@@ -186,7 +215,7 @@ async function start (): Promise<void> {
     } catch (err) {
         await mcp?.stop()
         logMainError('Failed to start Coport', err)
-        if (!background) {
+        if (!background && !testHeadless) {
             dialog.showErrorBox('Coport failed to start', String(err?.stack ?? err))
         }
         app.exit(1)
@@ -220,11 +249,12 @@ app.on('activate', async () => {
 app.on('open-url', async (event, url) => {
     event.preventDefault()
     if (!initialCliDispatched && !background && !application.hasWindows()) {
+        initialOpenUrl ??= url
         process.argv.push(url)
     } else {
         await startupComplete
         if (!quitting) {
-            await application.handleSecondInstance([url], process.cwd())
+            await application.handleSecondInstance([url], process.cwd(), 'open-url')
         }
     }
 })

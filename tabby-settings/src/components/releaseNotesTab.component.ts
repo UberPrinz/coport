@@ -1,9 +1,16 @@
 /* eslint-disable @typescript-eslint/explicit-module-boundary-types */
 import { marker as _ } from '@biesbjerg/ngx-translate-extract-marker'
 import { marked } from '../../node_modules/marked/lib/marked.esm.js'
-import { Component, Injector, SecurityContext } from '@angular/core'
+import { Component, Injector, Optional, SecurityContext } from '@angular/core'
 import { DomSanitizer } from '@angular/platform-browser'
-import { BaseTabComponent, TranslateService } from 'tabby-core'
+import { BaseTabComponent, COPORT_LINKS, LogService, Logger, PlatformService, TranslateService } from 'tabby-core'
+import {
+    applyReleasesPageOutcome,
+    parseReleasesResponse,
+    ReleaseNotesPageError,
+    ReleaseNotesPageOk,
+    ReleasesResponseEmpty,
+} from '../utils/releaseNotes'
 
 export interface Release {
     name: string
@@ -20,31 +27,96 @@ export interface Release {
 })
 export class ReleaseNotesComponent extends BaseTabComponent {
     releases: Release[] = []
-    lastPage = 1
+    lastPage = 0
+    loading = false
+    hasMore = true
+    emptyState = false
+    errorState = false
+    private logger?: Logger
 
-    constructor (translate: TranslateService, injector: Injector, private domSanitizer: DomSanitizer) {
+    constructor (
+        translate: TranslateService,
+        injector: Injector,
+        private domSanitizer: DomSanitizer,
+        private platform: PlatformService,
+        @Optional() log?: LogService,
+    ) {
         super(injector)
+        this.logger = log?.create('coport-release-notes')
         this.setTitle(translate.instant(_('Release notes')))
         this.loadReleases(1)
     }
 
-    async loadReleases (page) {
-        console.log('Loading releases page', page)
-        const response = await fetch(`https://api.github.com/repos/eugeny/tabby/releases?page=${page}`, {
-            headers: { Accept: 'application/vnd.github.v3+json' },
-        })
-        const releases = await response.json()
-        this.releases = this.releases.concat(releases.map(r => ({
-            name: r.name,
-            version: r.tag_name,
-            content: this.domSanitizer.sanitize(SecurityContext.HTML, marked(r.body)) ?? '',
-            date: new Date(r.created_at),
-        })))
-        this.lastPage = page
+    async loadReleases (page: number): Promise<void> {
+        if (this.loading || !this.hasMore) {
+            return
+        }
+        this.loading = true
+        try {
+            const response = await fetch(`${COPORT_LINKS.releasesApi}?page=${page}`, {
+                headers: { Accept: 'application/vnd.github.v3+json' },
+            })
+            let rawBody: unknown = null
+            if (response.status === 200) {
+                try {
+                    rawBody = await response.json()
+                } catch {
+                    this.applyPageOutcome(page, { kind: 'error', errorClass: 'parse' })
+                    this.logger?.warn(`[coport-release-notes] page=${page} status=${response.status} count=0 outcome=error errorClass=parse`)
+                    return
+                }
+            }
+            const parsed = parseReleasesResponse(response.status, rawBody)
+            if (parsed.kind === 'ok') {
+                const items = parsed.releases.map(r => ({
+                    name: r.name,
+                    version: r.version,
+                    content: this.domSanitizer.sanitize(SecurityContext.HTML, marked(r.body)) ?? '',
+                    date: r.date,
+                }))
+                this.applyPageOutcome(page, { kind: 'ok', releases: items })
+                this.logger?.debug(`[coport-release-notes] page=${page} status=${response.status} count=${items.length} outcome=ok`)
+            } else if (parsed.kind === 'empty') {
+                this.applyPageOutcome(page, parsed)
+                this.logger?.info(`[coport-release-notes] page=${page} status=${response.status} count=0 outcome=empty`)
+            } else {
+                this.applyPageOutcome(page, parsed)
+                this.logger?.warn(`[coport-release-notes] page=${page} status=${response.status} count=0 outcome=error errorClass=${parsed.errorClass}`)
+            }
+        } catch {
+            this.applyPageOutcome(page, { kind: 'error', errorClass: 'network' })
+            this.logger?.warn(`[coport-release-notes] page=${page} status=0 count=0 outcome=error errorClass=network`)
+        } finally {
+            this.loading = false
+        }
     }
 
-    onScrolled () {
-        this.loadReleases(this.lastPage + 1)
+    private applyPageOutcome (page: number, outcome: ReleaseNotesPageOk<Release> | ReleasesResponseEmpty | ReleaseNotesPageError): void {
+        const next = applyReleasesPageOutcome(
+            {
+                releases: this.releases,
+                lastPage: this.lastPage,
+                hasMore: this.hasMore,
+                emptyState: this.emptyState,
+                errorState: this.errorState,
+            },
+            page,
+            outcome,
+        )
+        this.releases = next.releases
+        this.lastPage = next.lastPage
+        this.hasMore = next.hasMore
+        this.emptyState = next.emptyState
+        this.errorState = next.errorState
     }
 
+    onScrolled (): void {
+        if (!this.loading && this.hasMore && this.lastPage > 0) {
+            this.loadReleases(this.lastPage + 1)
+        }
+    }
+
+    openReleasesOnGitHub (): void {
+        this.platform.openExternal(COPORT_LINKS.releases)
+    }
 }
