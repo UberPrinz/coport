@@ -44,11 +44,13 @@ const state = () => js('({ path: panel()?.path, names: panel()?.fileList?.map(x 
 
 async function launch (mask = '') {
     await mkdir(profile, { recursive: true })
+    const portFile = join(profile, 'DevToolsActivePort')
+    await rm(portFile, { force: true })
     await writeFile(join(profile, 'config.yaml'), JSON.stringify({
         enableAnalytics: false, enableAutomaticUpdates: false, recoverTabs: false,
         hacks: { disableGPU: true }, profiles: [{ name: 'FS fixture', type: 'serial', options: { port: device, baudrate: baud } }],
     }))
-    const env = { ...process.env, COPORT_TEST_SOCKET: endpoint, COPORT_TEST_ADB: join(run, 'absent-adb'), TABBY_PLUGINS: '', COPORT_SERIAL_FS_DISABLE_TOOLS: mask }
+    const env = { ...process.env, COPORT_TEST_HEADLESS: process.env.COPORT_TEST_HEADLESS ?? '1', COPORT_TEST_SOCKET: endpoint, COPORT_TEST_ADB: join(run, 'absent-adb'), TABBY_PLUGINS: '', COPORT_SERIAL_FS_DISABLE_TOOLS: mask }
     delete env.ELECTRON_RUN_AS_NODE
     delete env.TABBY_DEV
     delete env.COPORT_TEST_AUTOSTART_APP
@@ -67,7 +69,7 @@ async function launch (mask = '') {
         if (last >= 0) pending = pending.slice(last + 2)
         if (pending.length > 65536) pending = pending.slice(-65536)
     })
-    const port = await waitFor(async () => Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]))
+    const port = await waitFor(async () => Number((await readFile(portFile, 'utf8')).split('\n')[0]))
     page = await waitFor(async () => {
         const target = await renderer(port)
         return target && await evaluate(target, "require('electron').ipcRenderer.listenerCount('cli') > 0") && target

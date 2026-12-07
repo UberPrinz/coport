@@ -29,10 +29,6 @@ docs/api
 *.code-workspace
 .idea/
 
-.electron-symbols
-sentry.properties
-sentry-symbols.js
-
 *.psd
 
 crowdin.yml

@@ -1,78 +1,41 @@
-# Some background
+# Developing Coport
 
-Tabby is an Electron app, with the frontend written in Typescript with the help of Angular framework. It's built using Webpack.
+Coport is an Electron desktop application with an Angular and TypeScript renderer. Webpack builds the application and its built-in plugins.
 
-# Getting started
+## Build and run on macOS
 
-First of all, clone this repository.
+Use Node.js 22, Yarn Classic 1.22, and Xcode Command Line Tools. Install the Rust toolchain and the `aarch64-apple-darwin` target for the arm64 native build.
 
-# Install Dependencies
-- [Node.js](https://nodejs.org/en/download/) **version 15 or newer*
-- [Yarn](https://yarnpkg.com/)
-
-First, from within the `tabby` directory install the dependencies via yarn:
-
-```
-# macOS & Windows:
-yarn
-```
-
-```
-# Linux (Debian/Ubuntu here as an example)
-sudo apt install libfontconfig-dev libsecret-1-dev libarchive-tools libnss3 libatk1.0-0 libatk-bridge2.0-0 libgdk-pixbuf2.0-0 libgtk-3-0 libgbm1 cmake
-yarn
-```
-
-_⚠️Note: If you forked this repository, you may need to pull down the tags from this repository before installing node modules. `git pull --tags upstream master`_
-
-Build Tabby:
-
-```
-yarn run build
-```
-
-Start Tabby
-
-```
+```sh
+yarn --network-timeout 1000000
+npm run build
 yarn start
 ```
 
-# Building an installer
+Run `npm run lint`, `npm run test:unit`, and `npm run test:ssh-term` for local checks. See [AGENTS.md](AGENTS.md) for targeted checks and isolated app simulations.
 
-To build an installer, first complete a "normal" build as described above and then run:
+## Package and install
 
-```
+After building, run the packaging commands below. The repository's [CI workflow](.github/workflows/build.yml) shows the Electron builder setup used in CI.
+
+```sh
 node scripts/prepackage-plugins.mjs
-
-node scripts/build-windows.mjs
-# or
-node scripts/build-linux.mjs
-# or
 node scripts/build-macos.mjs
+node scripts/coport/verify-release.mjs dist
 ```
 
-The artifacts will be produced in the `dist` folder.
+The package step produces an ad-hoc signed app, DMG, ZIP, and SHA-256 manifest under `dist/`. Run `npm run coport:install` to build and install locally.
 
-# Project layout
-```
-tabby
-├─ app                                  # Electron app, just the bare essentials
-|  ├─ src                               # Electron renderer code
-|  └─ main.js                           # Electron main entry point
-├─ build
-├─ clink                                # Clink distribution, for Windows
-├─ scripts                              # Maintenance scripts
-├─ tabby-community-color-schemes     # Plugin that provides color schemes
-├─ tabby-core                        # Plugin that provides base UI and tab management
-├─ tabby-electron                    # Plugin that provides Electron-specific functions
-├─ tabby-local                       # Plugin that provides local shells and profiles
-├─ tabby-plugin-manager              # Plugin that installs other plugins
-├─ tabby-settings                    # Plugin that provides the settings tab
-├─ tabby-terminal                    # Plugin that provides terminal tabs
-└─ tabby-web                         # Plugin that provides web-specific functions
-```
+## Project layout
 
-# Plugin layout
+- `app/lib/` and `app/src/` contain the Electron main process and renderer entry points.
+- `app/lib/coport/` contains the shared serial and MCP services.
+- `tabby-*/` contains built-in plugins. The package names are part of the Tabby plugin compatibility contract.
+- `scripts/coport/` contains packaging checks and simulation tools.
+
+## Third-party plugins
+
+### Plugin layout
 ```
 tabby-pluginname
 ├─ src                                  # Typescript code
@@ -89,13 +52,13 @@ tabby-pluginname
 └─ webpack.config.js
 ```
 
-# Plugins
+### Loading and publishing plugins
 
 The app will load all plugins from the source checkout in the dev mode, from the user's plugins directory at all times (click `Open Plugins Directory` under `Settings` > `Plugins`) and from the directory specified by the `TABBY_PLUGINS` environment var.
 
 Only modules whose `package.json` file contains a `tabby-plugin` keyword will be loaded.
 
-If you're currently in your plugin's directory, start Tabby as `TABBY_PLUGINS=$(pwd) tabby --debug`
+If you're currently in your plugin's directory, start Coport as `TABBY_PLUGINS="$(pwd)" /Applications/Coport.app/Contents/MacOS/Coport --debug`
 
 A plugin should only provide a default export, which should be a `NgModule` class (or a `NgModuleWithDependencies` where applicable). This module will be injected as a dependency to the app's root module.
 
@@ -140,7 +103,7 @@ export default class MyModule { }
 ```
 
 
-See `tabby-core/src/api.ts`, `tabby-settings/src/api.ts`, `tabby-local/src/api.ts` and `tabby-terminal/src/api.ts` for the available extension points.
+See `tabby-core/src/api/index.ts`, `tabby-settings/src/api.ts`, `tabby-local/src/api.ts` and `tabby-terminal/src/api.ts` for the available extension points.
 
 Also check out [the example plugin](https://github.com/Eugeny/tabby-clippy).
 

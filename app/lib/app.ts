@@ -28,7 +28,7 @@ export class Application {
     userPluginsPath: string
 
     // eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
-    constructor (private configStore: any) {
+    constructor (private configStore: any, public readonly testHeadless = false) {
         remote.initialize()
         this.ptyManager.init(this)
 
@@ -149,6 +149,9 @@ export class Application {
                 this.enableTray()
             }
         })
+        if (this.testHeadless) {
+            this.enableTray()
+        }
         window.closed$.subscribe(() => {
             this.windows = this.windows.filter(x => x !== window)
             if (!this.windows.some(x => x.isMainWindow)) {
@@ -223,6 +226,12 @@ export class Application {
             return
         }
 
+        const tooltip = `${app.name} ${app.getVersion()}`
+        if (this.testHeadless) {
+            console.info('[coport-test] tray tooltip:', tooltip)
+            return
+        }
+
         if (process.platform === 'darwin') {
             this.tray = new Tray(`${app.getAppPath()}/assets/tray-darwinTemplate.png`)
             this.tray.setPressedImage(`${app.getAppPath()}/assets/tray-darwinHighlightTemplate.png`)
@@ -241,7 +250,7 @@ export class Application {
             this.tray.setContextMenu(contextMenu)
         }
 
-        this.tray.setToolTip(`${app.name} ${app.getVersion()}`) // coport: Use the packaged product name.
+        this.tray.setToolTip(tooltip)
     }
 
     disableTray (): void {
@@ -257,6 +266,9 @@ export class Application {
     }
 
     private shouldRegisterGlobalHotkeys (): boolean {
+        if (this.testHeadless) {
+            return false
+        }
         const hotkeyMode = this.configStore.hacks?.globalHotkey
         if (hotkeyMode != null) {
             return !hotkeyMode
@@ -312,6 +324,9 @@ export class Application {
     }
 
     focus (): void {
+        if (this.testHeadless) {
+            return
+        }
         for (const window of this.windows) {
             window.present()
         }

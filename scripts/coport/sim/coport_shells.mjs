@@ -218,7 +218,7 @@ try {
             { name: title.adbTwo, type: 'coport-adb', options: { serial: 'two' } },
         ],
     }))
-    const env = { ...process.env, ADB_SERVER_SOCKET: 'tcp:localhost:5999',
+    const env = { ...process.env, COPORT_TEST_HEADLESS: process.env.COPORT_TEST_HEADLESS ?? '1', ADB_SERVER_SOCKET: 'tcp:localhost:5999',
         COPORT_TEST_ADB: adb, COPORT_TEST_SOCKET: endpoint, TABBY_PLUGINS: '' }
     for (const key of ['ELECTRON_RUN_AS_NODE', 'TABBY_DEV', 'COPORT_TEST_AUTOSTART_APP']) delete env[key]
 

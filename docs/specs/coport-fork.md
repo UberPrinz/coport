@@ -21,7 +21,7 @@
 | R5 ADB Shell 与文件面板 | 打开 Coport ADB Shell 标签后打开文件面板 | 文件面板复用 SSH 的 SFTP 面板组件，支持浏览、上传（文件及目录）、下载、新建目录和删除。有已授权 ADB 设备时，`exec` 优先走 ADB |
 | R6 遗留问题 | 新会话打开后没有人工输入；打开过程超时 | 打开瞬间设备吐出乱码、终端产生上报时，在没有真实半行的情况下 AI 写入不会返回 busy。主进程中的打开请求只有一个 15 秒的绝对截止时间（从请求进入主进程起算，覆盖串行化等待、打开设备和创建解析器），到期返回 `timeout`，并且不残留 fd 或会话。应用未运行时，`coport-mcp` 的拉起窗口（5 秒）在此之前单独计时，因此 AI 冷启动最长需要 20 秒 |
 | R7 生命周期 | 关闭全部窗口、从 Dock 重开、退出、重启 | 关闭全部窗口后串口会话和 MCP 读写保持不变；重开窗口再打开同一 profile，回到原会话并恢复历史。退出应用释放所有 fd 并删除 socket。重启后不自动重连串口 |
-| R8 可维护 | 代码审阅与同步上游 | 新增代码集中在 `app/lib/coport/` 和 `tabby-adb` 包中。对上游文件的修改全部登记在 `docs/coport/upstream-changes.md`；白名单之外的上游文件没有 diff（由脚本校验）；附季度同步流程 |
+| R8 可维护 | 代码审阅与同步上游 | 新增代码集中在 `app/lib/coport/` 和 `tabby-adb` 包中。对上游文件的修改全部登记在 `docs/coport/upstream-changes.md`；白名单之外的上游文件没有 diff（由脚本校验）；附季度同步流程。此项已由[独立工程化方案](coport-standalone.md)取代 |
 
 默认决定（用户授权代选）：
 - 沿用 `local.coport.app` 身份。数据目录为 `~/Library/Application Support/Coport`，与原 App 相同，`mcp.sock` 路径不变。
@@ -378,6 +378,8 @@ ADB 后端经由 `coport-adb:fs:*` 在主进程中执行，命令依次为：
 | 统计与更新 | 修改 | Sentry 和自动更新默认开启 | 移除 Sentry，关闭自动更新 | 无 |
 
 ## 上游改动清单与同步流程
+
+> 以下为历史流程，已由[独立工程化方案](coport-standalone.md)取代。
 
 需要修改的上游文件只限以下这些，落地时逐条登记到 `docs/coport/upstream-changes.md`，并在代码中加 `// coport:` 注释：
 

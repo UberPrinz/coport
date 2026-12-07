@@ -1,0 +1,9 @@
+{
+  "name": "tabby-coport-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "author": "Coport contributors",
+  "description": "Offline plugin compatibility fixture",
+  "keywords": ["tabby-plugin"],
+  "main": "dist/index.js"
+}

@@ -13,6 +13,7 @@ import 'dotenv/config'
 process.env.TABBY_PLUGINS ??= ''
 // coport: Explicit user-data overrides isolate config, caches, plugins and IPC.
 const isolatedDir = app.commandLine.getSwitchValue('user-data-dir')
+const testHeadless = !!isolatedDir && process.env.COPORT_TEST_HEADLESS === '1'
 if (isolatedDir) {
     const directory = resolve(isolatedDir)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -49,13 +50,17 @@ let configStore: any
 try {
     configStore = loadConfig()
 } catch (err) {
-    dialog.showErrorBox('Could not read config', err.message)
+    if (testHeadless) {
+        logMainError('Could not read config', err)
+    } else {
+        dialog.showErrorBox('Could not read config', err.message)
+    }
     app.exit(1)
 }
 
 process.mainModule = module
 
-const application = new Application(configStore)
+const application = new Application(configStore, testHeadless)
 const serial = new SessionManager()
 const adb = new AdbService(isolatedDir ? process.env.COPORT_TEST_ADB : undefined, configStore?.terminal?.environment)
 const mcp = process.platform === 'darwin'
@@ -127,7 +132,7 @@ process.on('uncaughtException', err => {
     application.broadcast('uncaughtException', err)
 })
 
-if (argv.d) {
+if (argv.d && !testHeadless) {
     electronDebug({
         isEnabled: true,
         showDevTools: true,
@@ -157,14 +162,18 @@ const openFiles = createOpenFileBatcher(paths => {
 
 async function start (): Promise<void> {
     if (process.platform === 'darwin') {
-        app.dock?.setMenu(Menu.buildFromTemplate([
-            {
-                label: 'New window',
-                click () {
-                    void application.newWindow()
+        if (testHeadless) {
+            app.dock?.hide()
+        } else {
+            app.dock?.setMenu(Menu.buildFromTemplate([
+                {
+                    label: 'New window',
+                    click () {
+                        void application.newWindow()
+                    },
                 },
-            },
-        ]))
+            ]))
+        }
     }
 
     try {
@@ -205,7 +214,7 @@ async function start (): Promise<void> {
     } catch (err) {
         await mcp?.stop()
         logMainError('Failed to start Coport', err)
-        if (!background) {
+        if (!background && !testHeadless) {
             dialog.showErrorBox('Coport failed to start', String(err?.stack ?? err))
         }
         app.exit(1)
@@ -224,7 +233,7 @@ app.on('open-file', (event, filePath) => {
 })
 
 app.on('activate', async () => {
-    if (!app.isReady() || (!initialCliDispatched && !background)) {
+    if (testHeadless || !app.isReady() || (!initialCliDispatched && !background)) {
         return
     }
     await startupComplete

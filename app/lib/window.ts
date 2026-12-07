@@ -75,6 +75,7 @@ export class Window {
             maximizable: true,
             frame: false,
             show: false,
+            ...(application.testHeadless ? { focusable: false, paintWhenInitiallyHidden: true } : {}),
             backgroundColor: '#00000000',
             acceptFirstMouse: true,
         }
@@ -113,6 +114,9 @@ export class Window {
             this.window = new glasstron.BrowserWindow(bwOptions) as GlasstronWindow
         }
 
+        if (application.testHeadless) {
+            this.window.setIgnoreMouseEvents(true)
+        }
         this.webContents = this.window.webContents
 
         this.window.webContents.once('did-finish-load', () => {
@@ -124,7 +128,7 @@ export class Window {
 
             this.setDarkMode(this.configStore.appearance?.colorSchemeMode ?? 'dark')
 
-            if (!options.hidden) {
+            if (!options.hidden && !application.testHeadless) {
                 if (maximized) {
                     this.window!.maximize()
                 } else {
@@ -252,7 +256,9 @@ export class Window {
     }
 
     focus (): void {
-        this.window?.focus()
+        if (!this.application.testHeadless) {
+            this.window?.focus()
+        }
     }
 
     send (event: string, ...args: any[]): void {
@@ -283,7 +289,7 @@ export class Window {
     }
 
     async hide (): Promise<void> {
-        if (!this.window) {
+        if (this.application.testHeadless || !this.window) {
             return
         }
         if (process.platform === 'darwin') {
@@ -303,7 +309,7 @@ export class Window {
 
     async show (): Promise<void> {
         const window = this.window
-        if (!window) {
+        if (this.application.testHeadless || !window) {
             return
         }
         await this.enableDockedWindowStyles(this.isDockedOnTop())
@@ -315,7 +321,7 @@ export class Window {
 
     async present (): Promise<void> {
         const window = this.window
-        if (!window) {
+        if (this.application.testHeadless || !window) {
             return
         }
         await this.show()
@@ -364,7 +370,7 @@ export class Window {
 
     private async enableDockedWindowStyles (enabled: boolean) {
         const window = this.window
-        if (!window) {
+        if (this.application.testHeadless || !window) {
             return
         }
         if (process.platform === 'darwin') {
@@ -489,7 +495,9 @@ export class Window {
         })
 
         this.on('window-minimize', () => {
-            this.window?.minimize()
+            if (!this.application.testHeadless) {
+                this.window?.minimize()
+            }
         })
 
         this.on('window-set-bounds', (_, bounds) => {
@@ -525,6 +533,9 @@ export class Window {
         })
 
         this.on('window-bring-to-front', () => {
+            if (this.application.testHeadless) {
+                return
+            }
             if (this.window?.isMinimized()) {
                 this.window.restore()
             }

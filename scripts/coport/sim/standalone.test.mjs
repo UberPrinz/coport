@@ -289,3 +289,58 @@ test('plugins-and-assets: plugin manager drops tabby-web, mixpanel is removed, a
         assert.deepEqual(readPngSize(new URL(pngPath, root)), { width, height }, pngPath)
     }
 })
+
+test('docs: both README files describe Coport and link to the other language and license notices', async () => {
+    const { COPORT_LINKS } = await import('../../../tabby-core/src/coportLinks.ts')
+    const guide = [
+        ['README.md', 'README.zh-CN.md', [
+            'Capabilities', 'Install on macOS', 'MCP clients', 'Coport URL protocol',
+            'Remote Working Directory Detection', 'Plugins', 'Privacy and offline use', 'License and credits',
+        ], ['Shared serial', 'Serial file browser', 'zero telemetry']],
+        ['README.zh-CN.md', 'README.md', [
+            '核心能力', 'macOS 安装', 'MCP 客户端', 'Coport URL 协议',
+            '远程工作目录检测', '插件', '隐私与离线使用', '许可与致谢',
+        ], ['共享串口', '串口文件浏览器', '零遥测']],
+    ]
+    for (const [file, sibling, headings, localizedTerms] of guide) {
+        const content = read(file)
+        for (const heading of headings) assert.ok(content.split('\n').includes(`## ${heading}`), `${file}: ${heading}`)
+        for (const link of [sibling, 'LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+            assert.ok(content.includes(`](${link})`) && exists(link), `${file}: ${link}`)
+        }
+        for (const term of [
+            ...localizedTerms, 'ADB', 'SSH/SFTP', 'Telnet', 'Finder', 'ad-hoc', 'quarantine',
+            'npm run coport:install', 'Claude Code', 'Cursor', 'Codex',
+            '/Applications/Coport.app/Contents/MacOS/coport-mcp', '--tabby',
+            'coport://open?directory=', 'tabby://', 'tabby-plugin', 'Mixpanel', 'Sentry',
+            'OSC 1337', 'OSC 7', 'MIT', 'GPL-3.0', 'Clink',
+        ]) assert.ok(content.includes(term), `${file}: ${term}`)
+    }
+    const cwdHeading = guide[0][2][4]
+    assert.equal(new URL(COPORT_LINKS.cwdDetectionDoc).hash, `#${cwdHeading.toLowerCase().replaceAll(' ', '-')}`)
+})
+
+test('ci: standalone checks and signed artifacts gate tag-only releases', () => {
+    const src = read('.github/workflows/build.yml')
+    assert.doesNotMatch(src, /check-upstream-diff/)
+    assert.deepEqual(readdirSync(new URL('.github/workflows/', root)), ['build.yml'])
+    const { on, jobs } = yaml.load(src)
+    assert.deepEqual(on.push.tags, ['v*'])
+    assert.deepEqual(on.pull_request.branches, ['main'])
+    const runs = id => jobs[id].steps.flatMap(step => step.run ?? []).join('\n')
+    assert.match(runs('Lint'), /node --experimental-strip-types --test scripts\/coport\/sim\/standalone\.test\.mjs/)
+    assert.equal(jobs['macOS-Build'].needs, 'Lint')
+    assert.match(runs('macOS-Build'), /node scripts\/build-macos\.mjs[\s\S]*node scripts\/coport\/verify-release\.mjs dist[\s\S]*mv dist\/\*\.dmg dist\/\*\.zip dist\/SHA256SUMS\.txt artifact-macos\//)
+    assert.equal(jobs.Release.needs, 'macOS-Build')
+    assert.equal(jobs.Release.if, "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')")
+    assert.match(runs('Release'), /gh release create .*--title "Coport \$TAG"/)
+})
+
+test('cleanup-m3: upstream readmes, repo metadata, workflows and screenshots are removed', () => {
+    for (const file of [
+        ...['de-DE', 'es-ES', 'id-ID', 'it-IT', 'ja-JP', 'ko-KR', 'pl-PL', 'pt-BR', 'ru-RU'].map(lang => `README.${lang}.md`),
+        '.all-contributorsrc', '.github/FUNDING.yml', '.well-known', '.mergify.yml', '.github/stale.yml',
+        '.github/workflows/docs.yml', '.github/workflows/release.yml', '.github/workflows/codeql-analysis.yml',
+        'docs/kofi.png', 'docs/readme.png', 'docs/readme-ssh.png', 'docs/readme-terminal.png',
+    ]) assert.equal(exists(file), false, file)
+})

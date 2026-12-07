@@ -26,3 +26,13 @@ try {
 execFileSync('clang', [
     'scripts/coport/sim/reopen.c', '-framework', 'ApplicationServices', '-o', 'dist/coport-m1/reopen',
 ], options)
+
+execFileSync(process.execPath, [
+    'node_modules/webpack/bin/webpack.js',
+    '--config', 'scripts/coport/fixtures/plugins/tabby-coport-fixture/webpack.config.mjs',
+    '--output-path', join(repo, 'dist/coport-m1/plugins/tabby-coport-fixture/dist'),
+], options)
+copyFileSync(
+    join(repo, 'scripts/coport/fixtures/plugins/tabby-coport-fixture/package.json'),
+    join(repo, 'dist/coport-m1/plugins/tabby-coport-fixture/package.json'),
+)

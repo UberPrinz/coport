@@ -47,7 +47,7 @@ if (lifecycle) {
 }
 const profileName = 'Isolated serial profile'
 const nonStandardProfile = 'Isolated non-standard baud'
-const environment = { ...process.env }
+const environment = { ...process.env, COPORT_TEST_HEADLESS: process.env.COPORT_TEST_HEADLESS ?? '1' }
 delete environment.ELECTRON_RUN_AS_NODE
 delete environment.TABBY_DEV
 environment.TABBY_PLUGINS = ''
@@ -129,6 +129,15 @@ async function start () {
     console.log(JSON.stringify({ case: 'startup', bundleId: 'local.coport.app', renderer: 'ready',
         originalSwiftDescendants: 0, socketMode: '0600', ...info }))
     return { port, target }
+}
+
+function requestReopen () {
+    if (environment.COPORT_TEST_HEADLESS === '1') {
+        // A legacy link only wakes the process. An empty CLI invocation opens another window.
+        execFileSync(executable, ['--user-data-dir=' + run, 'tabby://open'], { env: environment, timeout: 4000 })
+    } else {
+        execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { timeout: 4000 })
+    }
 }
 
 async function readyWindow (port) {
@@ -327,7 +336,7 @@ async function exerciseGeometry (port, target) {
             console.log(JSON.stringify({ case: 'geometry-write-detached', reply: detachedReply }))
             await waitFor(() => readFile(join(run, 'geometry-write-detached'), 'utf8').then(() => true))
         }
-        execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { timeout: 4000 })
+        requestReopen()
         const next = await readyWindow(port)
         assert.notEqual(next.id, oldTarget.id)
         await setFixtureSize(next, cols, rows)
@@ -384,7 +393,7 @@ async function exerciseGeometry (port, target) {
     await evaluate(target, 'setTimeout(() => require("@electron/remote").getCurrentWindow().close(), 100); true')
     await waitFor(async () => !await renderer(port))
     await externalOpen('external-after-window')
-    execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { timeout: 4000 })
+    requestReopen()
     target = await readyWindow(port)
     await quit(target)
     assert.equal(countFds(), 0)
@@ -422,7 +431,7 @@ async function exerciseSplitAttach (port, target) {
         await evaluate(target, 'setTimeout(() => require("@electron/remote").getCurrentWindow().close(), 100); true')
         await waitFor(async () => !await renderer(port))
         assert.equal(countFds(app.pid), 1)
-        execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { timeout: 4000 })
+        requestReopen()
         const next = await readyWindow(port)
         assert.notEqual(next.id, target.id)
         target = next
@@ -678,7 +687,7 @@ try {
             console.log(JSON.stringify({ case: 'mcp-detached-read', session_id: joined.session_id }))
         }
 
-        execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { stdio: 'inherit', timeout: 4000 })
+        requestReopen()
         const reopened = await readyWindow(port)
         assert.notEqual(reopened.id, target.id)
         const reused = await openProfile(reopened, profileName, 57600)
@@ -760,7 +769,7 @@ try {
         assert.equal(countFds(app.pid), 0)
         assert.equal(await evaluate(restarted.target, 'document.querySelectorAll("serial-tab").length'), 0)
         await quit(restarted.target)
-        console.log(JSON.stringify({ case: 'lifecycle', closeRetainsFd: true, dockReopen: true,
+        console.log(JSON.stringify({ case: 'lifecycle', closeRetainsFd: true, reopenedVia: environment.COPORT_TEST_HEADLESS === '1' ? 'second-instance' : 'dock',
             replayedHistory: true, hexMonitor, generation: reused.result.generation, disconnectFds: 0, quitFds: 0, restartFds: 0 }))
     }
 } finally {

@@ -67,3 +67,47 @@
 
 - M3 交接 `Codex` 在同一分支 `UberPrinz/product_able` 继续：完成根目录开源文档重写、多余多语言 README 与上游残留文件清理、`.github/workflows/build.yml` 独立流水线、L2/L3 独立应用验收脚本及全量 L0–L3 收尾验证。
 - 统一独立审查、远端 CI 与 G3 实机验收留待 M3 收尾完成后由编排方统一触发。
+
+## M3 · 开源文档、独立发布与全量回归
+
+- 功能分支 `UberPrinz/product_able`，起始提交 `630c89f3`，目标 `main`。统一审查轮次为 0，由编排方发起。
+- 中文和英文 README 覆盖嵌入式工作流、macOS 安装、stdio MCP、`coport://`、插件、隐私及许可。退役上游仓库文件，冻结历史修改清单。SSH 文档明确 Coport 使用 OSC 1337 的 `CurrentDir`，可与现有 OSC 7 一起发出。
+- CI 在 Lint 运行独立工程契约测试。macOS 作业校验 app、MCP shim、DMG、ZIP 和校验文件，再上传三个发行资产。Release 作业仅响应 `v*` tag 的 push。
+- 打包测试默认启用静默模式，仅当提供隔离 `--user-data-dir` 且 `COPORT_TEST_HEADLESS=1` 时隐藏窗口和 Dock、禁止窗口聚焦与注册全局快捷键，并保留 CDP 渲染。用 `COPORT_TEST_HEADLESS=0` 可观察窗口。静默版在原生托盘调用前记录同一个 tooltip 值，实际托盘显示留待 G3。
+- 主机为 macOS 27.0.1（26A434）、arm64、Node 26.4.0、Yarn 1.22.22。短测检查窗口隐藏、不可聚焦、无焦点且 Dock 隐藏，AppKit 的 50 次前台采样中测试包出现 0 次。英语设置页和简体中文安全模式截图已目检清晰可读。
+- 本机安装的 Coport 正占用真实串口。LaunchServices 的 L3 读回随 G3 安装被测包后运行，Automation 只使用私有 PTY 和隔离数据目录。
+
+### 实测证据
+
+下表记录 M3 提交前在功能分支上的实测结果。开发包使用工作区基线的开发版本号 `0.1.0-dev.g630c89f3`。表中 `$APP` 为 `dist/standalone-m3/mac-arm64/Coport.app`，日志位于 `dist/standalone-evidence/logs/`，耗时以墙钟秒计。M3 提交可用 `git log -1 -S '## M3 ·' --format=%H -- docs/delivery/coport-standalone.md` 定位。提交后以 M3 SHA 重打最终版本与复验，复验记录保存到 `dist/standalone-evidence/final/`。
+
+| 实际命令 | 退出码 | 通过数 | 耗时 | 日志 |
+|---|---:|---:|---:|---|
+| `npm run lint` | 0 | — | 16 s | `lint.log` |
+| `npm run build:typings` | 0 | 13/13 插件 | 24 s | `typings.log` |
+| `./node_modules/.bin/tsc -p app/tsconfig.main.json --noEmit` | 0 | — | 3 s | `main-tsc.log` |
+| `npm run test:ssh-term` | 0 | 50/50 | 1 s | `ssh-unit.log` |
+| `npm run test:unit` | 0 | 53/53 | 2 s | `unit.log` |
+| `node --experimental-strip-types --test scripts/coport/sim/standalone.test.mjs scripts/coport/sim/serial-profiles.test.mjs scripts/coport/sim/local-folder-shell.test.mjs tabby-local/test/localDirectoryQuickOpen.test.ts` | 0 | 42/42 | 2 s | `standalone.log` |
+| `node scripts/coport/sim/build-fixtures.mjs && node --test scripts/coport/sim/serial-arbitration.test.cjs scripts/coport/sim/mcp-peer-uid.test.cjs scripts/coport/sim/serial-fs-protocol.test.cjs scripts/coport/sim/serial-fs-demux.test.cjs scripts/coport/sim/serial-fs-mcp.test.cjs` | 0 | 43/43 | 40 s | `main-units.log` |
+| `npm run build && node scripts/prepackage-plugins.mjs` | 0 | — | 42 s | `build.log` |
+| `USE_HARD_LINKS=false COPORT_ELECTRON_DIST="$PWD/node_modules/electron/dist" COPORT_BUILD_OUTPUT=dist/standalone-m3 node scripts/build-macos.mjs` | 0 | 2/2 归档及校验文件 | 36 s | `package.log` |
+| `node scripts/coport/verify-release.mjs dist/standalone-m3` | 0 | 23/23 | 1 s | `verify.log` |
+| `"$APP/Contents/MacOS/Coport" --help --user-data-dir="$(mktemp -d)"` | 0 | 1/1 | 1 s | `help.log` |
+| `node scripts/coport/sim/standalone_app.mjs "$APP" --scenario brand-ui,url,legacy-config,links,plugins-search,plugins-load --evidence-dir dist/standalone-evidence` | 0 | 6/6 | 55 s | `standalone-app.log` |
+| `python3 -B scripts/coport/sim/wire_test.py "$APP"` | 0 | 5/5 检查组 | 15 s | `wire.log` |
+| `python3 -B scripts/coport/sim/shim_autostart.py "$APP"` | 0 | 1/1 | 1 s | `shim.log` |
+| `python3 -B scripts/coport/sim/coport_shells.py "$APP"` | 0 | 1/1 综合组 | 31 s | `shells.log` |
+| `python3 -B scripts/coport/sim/serial_exec.py "$APP" all` | 0 | 239/239，含 200 条命令 | 53 s | `serial-exec.log` |
+| `node scripts/coport/sim/coport_serial_fs.mjs "$APP" --scenario browse,fallback,filter,coexist,env-intact,probe,busy,deferred-input,transfer,cancel,degrade,fault,disconnect,restart --rate 11520` | 0 | 14/14 | 275 s | `serial-fs.log` |
+| `node scripts/coport/sim/local_folder_shell.mjs "$APP"` | 0 | 11/11 场景 | 33 s | `local-folder.log` |
+| `node scripts/coport/smoke.mjs "$APP"` | 0 | 1/1 | 7 s | `smoke.log` |
+| `python3 -B scripts/coport/sim/coport_serial.py "$APP" --lifecycle` | 0 | 1/1 综合组，含 channel_lost | 12 s | `smoke-lifecycle.log` |
+| `GITHUB_REF=refs/tags/v0.1.0 USE_HARD_LINKS=false COPORT_ELECTRON_DIST="$PWD/node_modules/electron/dist" COPORT_BUILD_OUTPUT=dist/standalone-m3-tag node scripts/build-macos.mjs` | 0 | 2/2 归档及校验文件 | 36 s | `tag-package.log` |
+| `GITHUB_REF=refs/tags/v0.1.0 node scripts/coport/verify-release.mjs dist/standalone-m3-tag` | 0 | 23/23 | 1 s | `tag-verify.log` |
+| `node scripts/coport/sim/standalone_app.mjs dist/standalone-m3-tag/mac-arm64/Coport.app --scenario brand-ui --evidence-dir dist/standalone-evidence/tag` | 0 | 1/1 双语品牌场景 | 12 s | `tag-brand.log` |
+
+- 独立应用的逐场景耗时、DOM、截图及持续 CDP 网络记录保存在 `dist/standalone-evidence/standalone-app.json`、`brand-ui.json`、`brand-{en-US,zh-CN}-*.png`、`legacy-config-requests.json`、`url.json`、`links.json`、`plugins-search.json` 与 `plugins-load.json`。旧配置仅发出一个 Coport GitHub Releases 请求，禁用请求为 0。版本说明空态由 CDP 返回固定的 HTTP 200 空列表，插件搜索使用真实 npm 请求。
+- 首轮产物扫描命中了 linkifier 编译输出中的旧 GitHub 链接注释。保留上游引用编号并移除该 URL 后，产物扫描通过。串口文件浏览器的重启用例曾读到旧 CDP 端口。每次启动前移除隔离目录里的旧端口文件后，定向和全量回归通过。
+- 开发包和 SHA256 校验文件见 `dist/standalone-m3/`，用 `GITHUB_REF` 模拟的 `0.1.0` tag 包见 `dist/standalone-m3-tag/`。本地复用了 CI 的 electron-builder 兼容处理及缓存的 arm64 Electron。运行期产生既有 Sass 和 Electron 依赖警告。
+- L3 在 G3 安装被测版本并首启后运行 `node scripts/coport/sim/standalone_app.mjs "$APP" --scenario launchservices`，查询采用只读 JXA。本次未覆盖安装、终止用户实例或打开真实串口。远端 CI 待统一审查后由汇总 MR 触发。
