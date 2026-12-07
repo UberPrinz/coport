@@ -19,7 +19,7 @@ import {
     SimpleChanges,
     ViewChild,
 } from '@angular/core'
-import { FileUpload, DirectoryUpload, DirectoryDownload, MenuItemOptions, NotificationsService, PlatformService } from 'tabby-core'
+import { COPORT_LINKS, FileUpload, DirectoryUpload, DirectoryDownload, MenuItemOptions, NotificationsService, PlatformService } from 'tabby-core'
 import { SFTPFile } from '../session/sftp'
 import { FileBackend } from '../api/fileBackend'
 import { SFTPContextMenuItemProvider } from '../api'
@@ -1494,6 +1494,10 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
 
     dismissCWDTip (): void {
         window.localStorage.sshCWDTipDismissed = 'true'
+    }
+
+    openCWDDetectionDoc (): void {
+        this.platform.openExternal(COPORT_LINKS.cwdDetectionDoc)
     }
 
     editPath (event?: Event): void {

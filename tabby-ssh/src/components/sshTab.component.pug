@@ -15,10 +15,10 @@ terminal-toolbar([tab]='this')
         button.btn.btn-sm.btn-link(ngbDropdownToggle)
             i.far.fa-lightbulb.text-primary
         .bg-dark(ngbDropdownMenu)
-            a.d-flex.align-items-center(ngbDropdownItem, (click)='platform.openExternal("https://tabby.sh/go/cwd-detection")')
+            a.d-flex.align-items-center(ngbDropdownItem, (click)='openCWDDetectionDoc()')
                 .me-auto
                     strong(translate) Working directory detection
-                    div(translate) Learn how to allow Tabby to detect remote shell's working directory.
+                    div(translate) Learn how to allow Coport to detect remote shell's working directory.
                 i.fas.fa-arrow-right.ms-4
 
     button.btn.btn-sm.btn-link.me-2((click)='reconnect()')

@@ -50,6 +50,7 @@ import {
 // Share the TypeScript loader used by plugin tests so the real FileUpload class can run here.
 register(new URL('../../scripts/test-hooks.mjs', import.meta.url))
 const platformModuleUrl = new URL('../../tabby-core/src/api/platform.ts', import.meta.url).href
+const coportLinksModuleUrl = new URL('../../tabby-core/src/coportLinks.ts', import.meta.url).href
 const contextMenuModuleUrl = new URL('../src/api/contextMenu.ts', import.meta.url).href
 registerHooks({
     resolve (specifier, context, nextResolve) {
@@ -74,6 +75,7 @@ registerHooks({
                 shortCircuit: true,
                 source: `
                     export { FileTransfer, FileDownload, DirectoryDownload, FileUpload, DirectoryUpload, PlatformService } from ${JSON.stringify(platformModuleUrl)}
+                    export { COPORT_LINKS } from ${JSON.stringify(coportLinksModuleUrl)}
                     export class BaseComponent {}
                     export class SubscriptionContainer {
                         constructor () { this.subscriptions = [] }

@@ -3,13 +3,15 @@ import deepEqual from 'deep-equal'
 import { v4 as uuidv4 } from 'uuid'
 import * as yaml from 'js-yaml'
 import { Observable, Subject, AsyncSubject, lastValueFrom } from 'rxjs'
-import { Injectable, Inject } from '@angular/core'
+import { Injectable, Inject, Optional } from '@angular/core'
 import { TranslateService } from '@ngx-translate/core'
 import { ConfigProvider } from '../api/configProvider'
 import { PlatformService } from '../api/platform'
 import { HostAppService } from '../api/hostApp'
+import { LogService, Logger } from './log.service'
 import { Vault, VaultService } from './vault.service'
 import { serializeFunction } from '../utils'
+import { normalizeCoportConfig } from '../utils/coportConfigCompat'
 import { PartialProfileGroup, ProfileGroup } from '../api/profileProvider'
 const deepmerge = require('deepmerge')
 
@@ -171,6 +173,7 @@ export class ConfigService {
     private _store: any
     private defaults: any
     private servicesCache: Record<string, Function[]>|null = null // eslint-disable-line @typescript-eslint/ban-types
+    private logger?: Logger
 
     get changed$ (): Observable<void> { return this.changed }
 
@@ -181,7 +184,9 @@ export class ConfigService {
         private vault: VaultService,
         private translate: TranslateService,
         @Inject(ConfigProvider) private configProviders: ConfigProvider[],
+        @Optional() log?: LogService,
     ) {
+        this.logger = log?.create('coport-config')
         this.defaults = this.mergeDefaults()
         setTimeout(() => this.init())
         vault.contentChanged$.subscribe(() => {
@@ -445,11 +450,6 @@ export class ConfigService {
             config.version = 6
         }
         if (config.version < 7) {
-            if (!config.configSync?.host || config.configSync?.host === 'https://api.tabby.sh') {
-                config.configSync ??= {}
-                delete config.configSync.host
-                delete config.configSync.token
-            }
             config.version = 7
         }
         if (config.version < 8) {
@@ -463,6 +463,10 @@ export class ConfigService {
             }
             config.version = 8
         }
+        const normalized = normalizeCoportConfig(config)
+        this.logger?.info(
+            `[coport-config] normalize colorScheme=${normalized.colorSchemeRenamed ? 'renamed' : 'unchanged'} lightColorScheme=${normalized.lightColorSchemeRenamed ? 'renamed' : 'unchanged'}`,
+        )
     }
 
     private async maybeDecryptConfig (store) {

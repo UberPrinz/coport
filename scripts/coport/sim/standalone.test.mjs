@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
-import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
+import { relative } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
 import semver from 'semver'
 import { resolveCoportVersion } from '../version.mjs'
@@ -114,5 +116,176 @@ test('cleanup-m1: retired modules and scripts are absent and built-in plugin pat
     assert.ok(!builtinPlugins.includes('tabby-web'))
     for (const plugin of builtinPlugins) {
         assert.ok(existsSync(new URL(`${plugin}/package.json`, root)), plugin)
+    }
+})
+
+function walkFiles (dirUrl, predicate, out = []) {
+    for (const entry of readdirSync(dirUrl, { withFileTypes: true })) {
+        const entryUrl = new URL(`${entry.name}${entry.isDirectory() ? '/' : ''}`, dirUrl)
+        if (entry.isDirectory()) {
+            walkFiles(entryUrl, predicate, out)
+        } else if (entry.isFile() && predicate(entry.name)) {
+            out.push(entryUrl)
+        }
+    }
+    return out
+}
+
+function stripTsComments (source) {
+    return source
+        .replace(/\/\*[\s\S]*?\*\//g, match => match.replace(/[^\n]/g, ' '))
+        .replace(/(^|[^:\\])\/\/.*$/gm, '$1')
+}
+
+function readPngSize (fileUrl) {
+    const buf = readFileSync(fileUrl)
+    const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    assert.ok(buf.length >= 24 && buf.subarray(0, 8).equals(signature), `invalid PNG header: ${fileURLToPath(fileUrl)}`)
+    assert.equal(buf.subarray(12, 16).toString('ascii'), 'IHDR')
+    return {
+        width: buf.readUInt32BE(16),
+        height: buf.readUInt32BE(20),
+    }
+}
+
+test('brand: frontend templates, user-visible source, and locale files have zero unwhitelisted Tabby or forbidden upstream endpoints', async () => {
+    const rootPath = fileURLToPath(root)
+    const { builtinPlugins } = await import('../../vars.mjs')
+    const forbiddenEndpoints = [
+        'api.mixpanel.com', 'sentry.io', 'api.tabby.sh', 'app.tabby.sh', 'translate.tabby.sh',
+        'tabby.sh/go', 'discord.gg', 'api.keygen.sh', 'eugeny.github.io', 'repos/eugeny/tabby', 'github.com/Eugeny/tabby',
+    ]
+    // Intentional compatibility retentions documented in docs/specs/coport-standalone.md
+    const allowedTabbyPatterns = new Map([
+        ['tabby-local/src/session.ts', [/TERM_PROGRAM:\s*'Tabby'/]],
+        ['tabby-core/src/utils/coportConfigCompat.ts', [/'Tabby Default(?: Light)?'/]],
+        ['tabby-electron/src/services/shellIntegration.service.ts', [
+            /Software\\\\Classes\\\\.*\\\\shell\\\\(?:Tabby|Open Tabby here|Paste path into Tabby)/i,
+            /value:\s*'(?:Open Tabby here|Paste path into Tabby)'/,
+        ]],
+    ])
+
+    const targetFiles = [
+        new URL('app/index.pug', root),
+        new URL('locale/en-US.po', root),
+        new URL('locale/zh-CN.po', root),
+    ]
+    for (const plugin of builtinPlugins) {
+        const srcUrl = new URL(`${plugin}/src/`, root)
+        if (existsSync(srcUrl)) {
+            walkFiles(srcUrl, name => name.endsWith('.pug') || name.endsWith('.ts'), targetFiles)
+        }
+    }
+
+    const unexpectedTabby = []
+    const forbiddenHits = []
+
+    for (const fileUrl of targetFiles) {
+        const relPath = relative(rootPath, fileURLToPath(fileUrl)).replace(/\\/g, '/')
+        const raw = readFileSync(fileUrl, 'utf8')
+        const content = relPath.endsWith('.ts')
+            ? stripTsComments(raw)
+            : relPath.endsWith('.po')
+                ? raw.split('\n').map(line => (line.startsWith('#') ? '' : line)).join('\n')
+                : raw
+
+        const lower = content.toLowerCase()
+        for (const endpoint of forbiddenEndpoints) {
+            if (lower.includes(endpoint.toLowerCase())) {
+                forbiddenHits.push(`${relPath}: ${endpoint}`)
+            }
+        }
+
+        const allowlist = allowedTabbyPatterns.get(relPath) ?? []
+        const lines = content.split('\n')
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i]
+            if (!/\bTabby\b/.test(line)) {
+                continue
+            }
+            if (allowlist.some(pattern => pattern.test(line))) {
+                continue
+            }
+            unexpectedTabby.push(`${relPath}:${i + 1}: ${line.trim()}`)
+        }
+    }
+
+    assert.deepEqual(unexpectedTabby, [], `Unexpected Tabby brand strings:\n${unexpectedTabby.join('\n')}`)
+    assert.deepEqual(forbiddenHits, [], `Forbidden upstream endpoints found:\n${forbiddenHits.join('\n')}`)
+
+    for (const splashOrLanding of [
+        'app/index.pug',
+        'tabby-core/src/components/welcomeTab.component.pug',
+        'tabby-core/src/components/startPage.component.pug',
+    ]) {
+        const tpl = read(splashOrLanding)
+        assert.match(tpl, /h1\.tabby-title Coport/, splashOrLanding)
+        assert.doesNotMatch(tpl, /\bsup\b/, splashOrLanding)
+    }
+
+    const welcomeTpl = read('tabby-core/src/components/welcomeTab.component.pug')
+    assert.doesNotMatch(welcomeTpl, /enableAnalytics/)
+    const settingsTpl = read('tabby-settings/src/components/settingsTab.component.pug')
+    assert.doesNotMatch(settingsTpl, /enableAnalytics|openDiscord|openTranslations/)
+    assert.equal(exists('tabby-settings/src/services/configSync.service.ts'), false)
+    assert.equal(exists('tabby-settings/src/components/configSyncSettingsTab.component.ts'), false)
+    assert.equal(exists('tabby-settings/src/components/configSyncSettingsTab.component.pug'), false)
+})
+
+test('locale: locale directory contains only app.pot, en-US.po, and zh-CN.po matching COPORT_LANGUAGES', async () => {
+    const entries = readdirSync(new URL('locale/', root)).sort()
+    assert.deepEqual(entries, ['app.pot', 'en-US.po', 'zh-CN.po'])
+
+    const { COPORT_LANGUAGES } = await import('../../../tabby-core/src/utils/coportLocale.ts')
+    const poCodes = entries.filter(name => name.endsWith('.po')).map(name => name.replace(/\.po$/, ''))
+    assert.deepEqual(COPORT_LANGUAGES.map(lang => lang.code), poCodes)
+
+    const zhPo = read('locale/zh-CN.po')
+    for (const requiredMsgId of [
+        'Thank you for downloading Coport!',
+        'Coport could not start with your plugins, so all third party plugins have been disabled in this session. The error was:',
+        'No release notes yet',
+        'Could not load release notes',
+        'Open on GitHub',
+    ]) {
+        assert.ok(zhPo.includes(`msgid "${requiredMsgId}"`), `missing zh-CN translation for: ${requiredMsgId}`)
+    }
+})
+
+test('plugins-and-assets: plugin manager drops tabby-web, mixpanel is removed, and Coport SVG/PNG brand assets are valid', () => {
+    const pluginsTab = read('tabby-plugin-manager/src/components/pluginsSettingsTab.component.ts')
+    const forceEnableMatch = pluginsTab.match(/const FORCE_ENABLE\s*=\s*\[([^\]]+)\]/)
+    assert.ok(forceEnableMatch, 'FORCE_ENABLE declaration missing')
+    assert.doesNotMatch(forceEnableMatch[1], /tabby-web/)
+
+    const corePkg = JSON.parse(read('tabby-core/package.json'))
+    assert.equal(corePkg.devDependencies?.mixpanel, undefined)
+    assert.equal(corePkg.dependencies?.mixpanel, undefined)
+    assert.doesNotMatch(read('tabby-core/yarn.lock'), /^mixpanel@/m)
+    assert.equal(exists('tabby-core/node_modules/mixpanel'), false)
+
+    for (const svgPath of ['app/assets/logo.svg', 'build/icons/icon.svg']) {
+        const svg = read(svgPath)
+        assert.match(svg, /viewBox="0 0 1024 1024"/, svgPath)
+        assert.doesNotMatch(svg, /<image\b|data:image\//i, svgPath)
+    }
+
+    const expectedPngs = [
+        ['app/assets/tray-darwinTemplate.png', 16, 16],
+        ['app/assets/tray-darwinTemplate@2x.png', 32, 32],
+        ['app/assets/tray-darwinHighlightTemplate.png', 16, 16],
+        ['app/assets/tray-darwinHighlightTemplate@2x.png', 32, 32],
+        ['app/assets/tray.png', 32, 32],
+        ['build/icons/16x16.png', 16, 16],
+        ['build/icons/32x32.png', 32, 32],
+        ['build/icons/64x64.png', 64, 64],
+        ['build/icons/128x128.png', 128, 128],
+        ['build/icons/256x256.png', 256, 256],
+        ['build/icons/512x512.png', 512, 512],
+        ['build/icons/Icon-MacOS-512x512@2x.png', 1024, 1024],
+    ]
+    for (const [pngPath, width, height] of expectedPngs) {
+        assert.equal(exists(pngPath), true, pngPath)
+        assert.deepEqual(readPngSize(new URL(pngPath, root)), { width, height }, pngPath)
     }
 })

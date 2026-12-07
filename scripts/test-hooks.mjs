@@ -8,7 +8,10 @@ import { readFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
+const coportLinksModuleUrl = new URL('../tabby-core/src/coportLinks.ts', import.meta.url).href
+
 const TABBY_CORE_STUB = `
+export { COPORT_LINKS } from ${JSON.stringify(coportLinksModuleUrl)}
 export class SubscriptionContainer {
     constructor () { this.subscriptions = [] }
     addSubscription (s) { this.subscriptions.push(s) }

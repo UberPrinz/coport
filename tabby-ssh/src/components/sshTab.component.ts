@@ -3,7 +3,7 @@ import { marker as _ } from '@biesbjerg/ngx-translate-extract-marker'
 import colors from 'ansi-colors'
 import { Component, Injector, HostListener } from '@angular/core'
 import { NgbModal } from '@ng-bootstrap/ng-bootstrap'
-import { GetRecoveryTokenOptions, Platform, ProfilesService, RecoveryToken } from 'tabby-core'
+import { COPORT_LINKS, GetRecoveryTokenOptions, Platform, ProfilesService, RecoveryToken } from 'tabby-core'
 import { BaseTerminalTabComponent, ConnectableTerminalTabComponent } from 'tabby-terminal'
 import { SSHService } from '../services/ssh.service'
 import { KeyboardInteractivePrompt, SSHSession } from '../session/ssh'
@@ -256,6 +256,10 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
         setTimeout(() => {
             this.sftpPanelVisible = true
         }, 100)
+    }
+
+    openCWDDetectionDoc (): void {
+        this.platform.openExternal(COPORT_LINKS.cwdDetectionDoc)
     }
 
     @HostListener('click')

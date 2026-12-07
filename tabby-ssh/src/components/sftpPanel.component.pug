@@ -175,11 +175,11 @@
 .body(#bodyContainer, (scroll)='onBodyScroll()', dropZone, [dropTarget]='getDropTarget', (transferAt)='uploadOneFolder($event.upload, $event.target)')
     a.alert.alert-info.d-flex.align-items-center(
         *ngIf='shouldShowCWDTip && cwdDetectionAvailable === false',
-        (click)='platform.openExternal("https://tabby.sh/go/cwd-detection")'
+        (click)='openCWDDetectionDoc()'
     )
         .me-auto
             strong(translate) Working directory detection
-            div(translate) Learn how to allow Tabby to detect remote shell's working directory.
+            div(translate) Learn how to allow Coport to detect remote shell's working directory.
         button.close(type='button', (click)='dismissCWDTip()')
             i.fas.fa-close
 

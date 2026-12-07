@@ -1,38 +1,46 @@
-import { Injectable, Inject } from '@angular/core'
-import * as mixpanel from 'mixpanel'
-import { v4 as uuidv4 } from 'uuid'
+import { Injectable, Inject, Optional } from '@angular/core'
 import { ConfigService } from './config.service'
-import { PlatformService, BOOTSTRAP_DATA, BootstrapData, HostAppService } from '../api'
+import { LogService, Logger } from './log.service'
+import { PlatformService } from '../api/platform'
+import { BOOTSTRAP_DATA, BootstrapData } from '../api/mainProcess'
+import { HostAppService } from '../api/hostApp'
+import { COPORT_LINKS } from '../coportLinks'
+
+const LEGACY_ANALYTICS_STORAGE_KEYS = ['analyticsUserID', 'installEventSent'] as const
 
 @Injectable({ providedIn: 'root' })
 export class HomeBaseService {
     appVersion: string
-    mixpanel: any
+    mixpanel = null
+    private logger?: Logger
 
     /** @hidden */
-    private constructor (
+    constructor (
         private config: ConfigService,
         private platform: PlatformService,
         private hostApp: HostAppService,
         @Inject(BOOTSTRAP_DATA) private bootstrapData: BootstrapData,
+        @Optional() log?: LogService,
     ) {
         this.appVersion = platform.getAppVersion()
-
-        if (this.config.store.enableAnalytics && !this.config.store.enableWelcomeTab) {
-            this.enableAnalytics()
-        }
+        this.logger = log?.create('coport-homebase')
+        this.clearLegacyAnalyticsStorage()
     }
 
     openGitHub (): void {
-        this.platform.openExternal('https://github.com/Eugeny/tabby')
+        this.platform.openExternal(COPORT_LINKS.repository)
     }
 
+    /** @deprecated Kept for third-party Tabby plugin compatibility; opens Coport repository instead. */
     openDiscord (): void {
-        this.platform.openExternal('https://discord.gg/Vn7BjmzhtF')
+        this.logger?.warn('[coport-homebase] deprecated openDiscord()')
+        this.platform.openExternal(COPORT_LINKS.repository)
     }
 
+    /** @deprecated Kept for third-party Tabby plugin compatibility; opens Coport repository instead. */
     openTranslations (): void {
-        this.platform.openExternal('https://translate.tabby.sh/project/tabby')
+        this.logger?.warn('[coport-homebase] deprecated openTranslations()')
+        this.platform.openExternal(COPORT_LINKS.repository)
     }
 
     reportBug (): void {
@@ -41,27 +49,34 @@ export class HomeBaseService {
         const plugins = this.bootstrapData.installedPlugins.filter(x => !x.isBuiltin).map(x => x.name)
         body += `Plugins: ${plugins.join(', ') || 'none'}\n`
         body += `Frontend: ${this.config.store.terminal?.frontend}\n\n`
-        this.platform.openExternal(`https://github.com/Eugeny/tabby/issues/new?body=${encodeURIComponent(body)}`)
+        this.platform.openExternal(`${COPORT_LINKS.newIssue}?body=${encodeURIComponent(body)}`)
     }
 
+    /** @deprecated Telemetry has been removed in Coport; kept as a no-op for plugin compatibility. */
     enableAnalytics (): void {
-        if (!window.localStorage.analyticsUserID) {
-            window.localStorage.analyticsUserID = uuidv4()
-        }
-        this.mixpanel = (mixpanel as any).init('bb4638b0860eef14c04d4fbc5eb365fa')
-        if (!window.localStorage.installEventSent) {
-            this.mixpanel.track('freshInstall', this.getAnalyticsProperties())
-            window.localStorage.installEventSent = true
-        }
-        this.mixpanel.track('launch', this.getAnalyticsProperties())
+        this.logger?.warn('[coport-homebase] deprecated enableAnalytics()')
     }
 
+    /** @deprecated Telemetry has been removed in Coport; always returns an empty object. */
     getAnalyticsProperties (): Record<string, string> {
-        return {
-            distinct_id: window.localStorage.analyticsUserID,
-            platform: process.platform,
-            os: this.platform.getOSRelease(),
-            version: this.appVersion,
+        return {}
+    }
+
+    private clearLegacyAnalyticsStorage (): void {
+        let clearedCount = 0
+        try {
+            const storage = typeof window !== 'undefined' ? window.localStorage : undefined
+            if (storage) {
+                for (const key of LEGACY_ANALYTICS_STORAGE_KEYS) {
+                    if (storage.getItem(key) !== null) {
+                        storage.removeItem(key)
+                        clearedCount++
+                    }
+                }
+            }
+        } catch {
+            // Ignore restricted storage environments.
         }
+        this.logger?.info(`[coport-homebase] cleared legacy analytics keys count=${clearedCount}`)
     }
 }
