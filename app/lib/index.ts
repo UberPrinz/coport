@@ -178,7 +178,8 @@ async function start (): Promise<void> {
 
     try {
         application.init()
-        stopSerialTransfers = installSerialFileIpc(installSerialIpc(serial, new SerialSettingsStore(join(app.getPath('userData'), 'coport-serial-settings.json'))))
+        const serialSettings = new SerialSettingsStore(join(app.getPath('userData'), 'coport-serial-settings.json'))
+        stopSerialTransfers = installSerialFileIpc(installSerialIpc(serial, serialSettings, testHeadless))
         stopAdbTransfers = installAdbIpc(adb)
         installFilePanelStateIpc()
         installLocalDirectoryIpc(isolatedDir)
@@ -233,7 +234,7 @@ app.on('open-file', (event, filePath) => {
 })
 
 app.on('activate', async () => {
-    if (testHeadless || !app.isReady() || (!initialCliDispatched && !background)) {
+    if (!app.isReady() || (!initialCliDispatched && !background)) {
         return
     }
     await startupComplete

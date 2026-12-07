@@ -7,7 +7,7 @@ export function resolveCoportVersion ({ baseVersion, ref, tagsAtHead, shortSha }
     if (ref?.startsWith('refs/tags/') && ref !== releaseRef) {
         throw Object.assign(new Error(`COPORT_TAG_MISMATCH: expected ${releaseRef}, got ${ref}`), { code: 'COPORT_TAG_MISMATCH' })
     }
-    if (ref === releaseRef || tagsAtHead.includes(tag)) {
+    if (ref ? ref === releaseRef : tagsAtHead.includes(tag)) {
         return { version: baseVersion, channel: 'release', tag }
     }
     const suffix = shortSha?.length === 8 && /^[0-9a-f]{8}$/.test(shortSha) ? `g${shortSha}` : 'local'

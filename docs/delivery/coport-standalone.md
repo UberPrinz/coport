@@ -111,3 +111,35 @@
 - 首轮产物扫描命中了 linkifier 编译输出中的旧 GitHub 链接注释。保留上游引用编号并移除该 URL 后，产物扫描通过。串口文件浏览器的重启用例曾读到旧 CDP 端口。每次启动前移除隔离目录里的旧端口文件后，定向和全量回归通过。
 - 开发包和 SHA256 校验文件见 `dist/standalone-m3/`，用 `GITHUB_REF` 模拟的 `0.1.0` tag 包见 `dist/standalone-m3-tag/`。本地复用了 CI 的 electron-builder 兼容处理及缓存的 arm64 Electron。运行期产生既有 Sass 和 Electron 依赖警告。
 - L3 在 G3 安装被测版本并首启后运行 `node scripts/coport/sim/standalone_app.mjs "$APP" --scenario launchservices`，查询采用只读 JXA。本次未覆盖安装、终止用户实例或打开真实串口。远端 CI 待统一审查后由汇总 MR 触发。
+
+
+## R1 审查与修复
+
+第 1 轮独立审查已完成。R1 修复从 `088e6952` 开始，R2 增量关闭核验交编排方执行。
+
+- F1（P0）由新增本节的 R1 提交修复。版本解析优先采用显式 CI 引用，分支和 PR 即使在相同的发行 tag 提交上也始终生成开发版。仅在本地缺省或空引用时按 HEAD tag 选择频道，方案和回归断言已同步。
+- F2–F6（P2）由 `088e6952` 和新增本节的 R1 提交修复。`088e6952` 在版本说明任意后续页加载失败时保留已加载条目并显示错误提示与 GitHub 入口，同时恢复 `HomeBaseService.mixpanel: any` 的公开类型。新增本节的提交保留已有串口标签的 renderer 聚焦消息，在静默模式下抑制原生窗口前置，并恢复原生 Dock reopen AppleEvent 到 `activate` 的生命周期覆盖。独立版本测试从 `app/package.json` 读取实际版本，纯函数边界使用独立测试输入。
+- 新增本节的 R1 提交可用 `git log -1 -S '## R1 审查与修复' --format=%H -- docs/delivery/coport-standalone.md` 定位。
+
+### 统一验证
+
+在 macOS arm64 上以 `COPORT_TEST_HEADLESS=1` 运行，串口生命周期使用私有 PTY。日志路径相对于 `dist/standalone-evidence/r1-fix/logs/`，耗时为墙钟秒。打包前重编 `dist/coport-m1/reopen`。表中为提交前同源码的验证结果，最终 SHA 开发包的复验日志留在 `dist/standalone-evidence/r1-fix/final/`。
+
+| 命令 | 退出码 | 通过数 | 耗时 | 日志 |
+|---|---:|---:|---:|---|
+| `npm run lint` | 0 | — | 17 s | `lint.log` |
+| `./node_modules/.bin/tsc -p app/tsconfig.main.json --noEmit` | 0 | — | 2 s | `main-tsc.log` |
+| `npm run build:typings` | 0 | 13/13 插件 | 16 s | `typings.log` |
+| `npm run test:unit && npm run test:ssh-term` | 0 | 55/55 + 50/50 | 2 s | `unit.log` |
+| `node --experimental-strip-types --test scripts/coport/sim/standalone.test.mjs scripts/coport/sim/local-folder-shell.test.mjs` | 0 | 27/27 | 2 s | `standalone.log` |
+| `npm run build && node scripts/prepackage-plugins.mjs` | 0 | — | 41 s | `build.log` |
+| `USE_HARD_LINKS=false COPORT_ELECTRON_DIST="$PWD/node_modules/electron/dist" COPORT_BUILD_OUTPUT=dist/standalone-m3 node scripts/build-macos.mjs && node scripts/coport/verify-release.mjs dist/standalone-m3` | 0 | 23/23 发布检查 | 37 s | `package.log` |
+| `node scripts/coport/sim/standalone_app.mjs dist/standalone-m3/mac-arm64/Coport.app --scenario brand-ui,url,links --evidence-dir dist/standalone-evidence/r1-fix` | 0 | 3/3 | 18 s | `brand-url-links.log` |
+| `node scripts/coport/smoke.mjs dist/standalone-m3/mac-arm64/Coport.app && python3 -B scripts/coport/sim/coport_serial.py dist/standalone-m3/mac-arm64/Coport.app --lifecycle` | 0 | 2/2 检查组 | 21 s | `smoke-lifecycle.log` |
+
+AppKit 记录 100 次前台采样，测试包成为前台应用 0 次。生命周期日志记录了 `activate` 后同源串口会话与历史恢复。重开窗口和复用已有串口视图后，原生窗口均隐藏且无焦点，renderer 收到聚焦消息。截图和 JSON 见 `dist/standalone-evidence/r1-fix/`，签名产物见 `dist/standalone-m3/`。
+
+### G3 待用户裁决
+
+- P3 托盘版本验收。`scripts/coport/sim/standalone_app.mjs` 的静默路径校验计算出的 tooltip，`app/lib/app.ts` 在该路径跳过原生 `Tray.setToolTip`。留待 G3 在显示原生托盘时确认真实 tooltip。
+- P3 基础版本前导零。`scripts/coport/version.mjs` 接受 `00.1.0` 一类输入。留待 G3 决定是否收紧解析器契约。

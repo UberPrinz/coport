@@ -13,7 +13,7 @@ int main(int argc, char **argv) {
         status = AECreateAppleEvent(kCoreEventClass, kAEReopenApplication, &target,
                                     kAutoGenerateReturnID, kAnyTransactionID, &event);
     }
-    if (!status) status = AESendMessage(&event, NULL, kAENoReply | kAECanInteract, kAEDefaultTimeout);
+    if (!status) status = AESendMessage(&event, NULL, kAENoReply | kAENeverInteract, kAEDefaultTimeout);
     AEDisposeDesc(&event);
     AEDisposeDesc(&target);
     if (status) fprintf(stderr, "kAEReopenApplication returned %d\n", (int)status);

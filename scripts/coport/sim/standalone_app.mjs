@@ -27,7 +27,9 @@ async function bundleVersion (bundle) {
     return JSON.parse(stdout).CFBundleShortVersionString
 }
 const version = await bundleVersion(bundle)
-assert.match(version, /^0\.1\.0(?:-dev\.g[0-9a-f]{8})?$/)
+const { version: baseVersion } = JSON.parse(await readFile(new URL('../../../app/package.json', import.meta.url), 'utf8'))
+assert.match(baseVersion, /^\d+\.\d+\.\d+$/)
+assert.match(version, new RegExp(`^${baseVersion.split('.').join('\\.')}(-dev\\.g[0-9a-f]{8})?$`))
 await mkdir(evidence, { recursive: true })
 
 const save = (file, data) => writeFile(join(evidence, file), JSON.stringify(data, null, 2) + '\n')

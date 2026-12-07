@@ -132,12 +132,19 @@ async function start () {
 }
 
 function requestReopen () {
-    if (environment.COPORT_TEST_HEADLESS === '1') {
-        // A legacy link only wakes the process. An empty CLI invocation opens another window.
-        execFileSync(executable, ['--user-data-dir=' + run, 'tabby://open'], { env: environment, timeout: 4000 })
-    } else {
-        execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { timeout: 4000 })
+    execFileSync(resolve('dist/coport-m1/reopen'), [String(app.pid)], { timeout: 4000 })
+}
+
+async function verifyQuietWindow (target) {
+    if (environment.COPORT_TEST_HEADLESS !== '1') {
+        return
     }
+    const state = await evaluate(target, `(() => {
+        const window = require('@electron/remote').getCurrentWindow()
+        return { visible: window.isVisible(), focused: window.isFocused() }
+    })()`)
+    assert.deepEqual(state, { visible: false, focused: false })
+    return state
 }
 
 async function readyWindow (port) {
@@ -690,6 +697,7 @@ try {
         requestReopen()
         const reopened = await readyWindow(port)
         assert.notEqual(reopened.id, target.id)
+        const reopenedWindow = await verifyQuietWindow(reopened)
         const reused = await openProfile(reopened, profileName, 57600)
         assert.equal(reused.ok, true)
         assert.equal(reused.result.generation, initial.result.generation)
@@ -700,6 +708,20 @@ try {
                 attach.displayFrames?.join('').includes('434f504f52542d534e415053484f541b5b356e'))`
             : `coportCapture.attaches.some(attach => attach.snapshot.includes('COPORT-SNAPSHOT'))`
         assert.equal(await evaluate(reopened, replayed), true)
+        const viewReuse = await evaluate(reopened, `(async () => {
+            const ipc = require('electron').ipcRenderer
+            const windowId = require('@electron/remote').getCurrentWindow().id
+            ipc.once('coport-serial:focus', (_, event) => { window.coportFocusedGeneration = event.generation })
+            const reply = await ipc.invoke('coport-serial:ensure', {
+                config: { port: ${JSON.stringify(device)}, baudrate: 57600 }, reveal: true, windowId, cols: 80, rows: 24,
+            })
+            return { reply, windowId }
+        })()`)
+        assert.equal(viewReuse.reply.ok, true, JSON.stringify(viewReuse.reply))
+        assert.deepEqual(viewReuse.reply.result.focus, { windowId: viewReuse.windowId, tabId: reused.result.generation })
+        await waitFor(() => evaluate(reopened, `window.coportFocusedGeneration === ${JSON.stringify(reused.result.generation)}`))
+        const reusedWindow = await verifyQuietWindow(reopened)
+        console.log(JSON.stringify({ case: 'profile-reuse', reopenedWindow, reusedWindow, rendererFocusDelivered: true }))
         if (!hexMonitor) {
             console.log(JSON.stringify({ case: 'profile-reopened' }))
             await delay(280)
@@ -769,7 +791,7 @@ try {
         assert.equal(countFds(app.pid), 0)
         assert.equal(await evaluate(restarted.target, 'document.querySelectorAll("serial-tab").length'), 0)
         await quit(restarted.target)
-        console.log(JSON.stringify({ case: 'lifecycle', closeRetainsFd: true, reopenedVia: environment.COPORT_TEST_HEADLESS === '1' ? 'second-instance' : 'dock',
+        console.log(JSON.stringify({ case: 'lifecycle', closeRetainsFd: true, reopenedVia: 'activate',
             replayedHistory: true, hexMonitor, generation: reused.result.generation, disconnectFds: 0, quitFds: 0, restartFds: 0 }))
     }
 } finally {

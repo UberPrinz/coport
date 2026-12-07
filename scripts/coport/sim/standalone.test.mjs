@@ -14,18 +14,26 @@ const exists = file => lstatSync(new URL(file, root), { throwIfNoEntry: false })
 
 test('version: exact app tag produces a release', () => {
     const { version: baseVersion } = JSON.parse(read('app/package.json'))
-    assert.equal(baseVersion, '0.1.0')
+    assert.match(baseVersion, /^\d+\.\d+\.\d+$/)
+    assert.equal(semver.valid(baseVersion), baseVersion)
+    assert.notEqual(baseVersion, '1.0.238')
     const tag = `v${baseVersion}`
     const expected = { version: baseVersion, channel: 'release', tag }
     assert.deepEqual(resolveCoportVersion({ baseVersion, ref: `refs/tags/${tag}`, tagsAtHead: [] }), expected)
     assert.deepEqual(resolveCoportVersion({ baseVersion, tagsAtHead: ['v1.0.238', tag] }), expected)
+    assert.deepEqual(resolveCoportVersion({ baseVersion, ref: '', tagsAtHead: [tag] }), expected)
 })
 
-test('version: an old local tag is ignored and development versions are valid SemVer', () => {
-    const input = { baseVersion: '0.1.0', ref: 'refs/pull/8/merge', tagsAtHead: ['v1.0.238'] }
-    const dev = resolveCoportVersion({ ...input, shortSha: '01234567' })
-    assert.deepEqual(dev, { version: '0.1.0-dev.g01234567', channel: 'dev', tag: null })
-    assert.equal(semver.valid(dev.version), dev.version)
+test('version: an explicit non-tag CI ref stays dev even with a matching HEAD tag', () => {
+    for (const ref of ['refs/heads/main', 'refs/pull/8/merge']) {
+        const dev = resolveCoportVersion({ baseVersion: '0.1.0', ref, tagsAtHead: ['v0.1.0'], shortSha: '01234567' })
+        assert.deepEqual(dev, { version: '0.1.0-dev.g01234567', channel: 'dev', tag: null })
+        assert.equal(semver.valid(dev.version), dev.version)
+    }
+})
+
+test('version: an old local tag is ignored and missing SHA falls back to dev.local', () => {
+    const input = { baseVersion: '0.1.0', tagsAtHead: ['v1.0.238'] }
     assert.deepEqual(resolveCoportVersion(input), { version: '0.1.0-dev.local', channel: 'dev', tag: null })
 })
 
@@ -34,7 +42,7 @@ test('version: invalid base versions and mismatched CI tag refs fail with stable
         assert.throws(() => resolveCoportVersion({ baseVersion, tagsAtHead: [] }), { code: 'COPORT_VERSION_INVALID' })
     }
     assert.throws(() => resolveCoportVersion({
-        baseVersion: '0.1.0', tagsAtHead: ['v0.1.0'], ref: 'refs/tags/v1.0.238',
+        baseVersion: '1.2.3', tagsAtHead: ['v1.2.3'], ref: 'refs/tags/v1.0.238',
     }), { code: 'COPORT_TAG_MISMATCH' })
 })
 

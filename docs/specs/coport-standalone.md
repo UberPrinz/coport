@@ -211,7 +211,7 @@ flowchart TB
 
 ### 维护者推送 `v0.1.0` tag 发布独立版本
 
-触发条件：维护者在 `app/package.json` 版本为 `0.1.0` 的提交上推送 `v0.1.0` tag。覆盖版本解析、打包签名、校验、GitHub Release 发布，以及 tag 与版本不一致时的失败路径；PR/main 构建走同一流程但 `channel=dev` 且跳过 Release 作业。
+触发条件：维护者在 `app/package.json` 版本为 `0.1.0` 的提交上推送 `v0.1.0` tag。覆盖版本解析、打包签名、校验、GitHub Release 发布，以及 tag 与版本不一致时的失败路径；PR/main 构建使用显式非 tag 引用，固定为 `channel=dev` 并跳过 Release 作业，即使 HEAD 同时带有对应的发行 tag。
 
 ```mermaid
 sequenceDiagram
@@ -423,8 +423,8 @@ sequenceDiagram
 | 字段路径 | 类型 | 必填 | 含义 | 约束 |
 |---|---|---|---|---|
 | `input.baseVersion` | string | 是 | 基础版本 | 严格匹配 `/^\d+\.\d+\.\d+$/`（无预发布或构建元数据），否则抛错 |
-| `input.ref` | string | 否 | CI Git 引用 | 如 `refs/tags/v0.1.0`、`refs/heads/main`、`refs/pull/7/merge`；缺省按非 tag 处理 |
-| `input.tagsAtHead` | string[] | 是 | 指向 HEAD 的 tag 列表 | 可为空数组；仅匹配 `v${baseVersion}`，`v1.0.238` 等历史 tag 一律忽略 |
+| `input.ref` | string | 否 | CI Git 引用 | 如 `refs/tags/v0.1.0`、`refs/heads/main`、`refs/pull/7/merge`；显式非空时以该引用为准，缺省或空串时使用本地 HEAD tag |
+| `input.tagsAtHead` | string[] | 是 | 指向 HEAD 的 tag 列表 | 可为空数组。仅当 `ref` 缺省或为空串时使用，只匹配 `v${baseVersion}` |
 | `input.shortSha` | string | 否 | 8 位小写十六进制提交哈希 | 缺省时开发后缀回退为 `dev.local` |
 
 #### 成功响应与错误处理
@@ -432,7 +432,7 @@ sequenceDiagram
 | 字段／错误码 | 类型／条件 | 含义与调用方处理 |
 |---|---|---|
 | `version` | string | `release` 为 `0.1.0`；`dev` 为 `0.1.0-dev.g<shortSha>`（前缀 `g` 避免纯数字前导零违反 SemVer）或 `0.1.0-dev.local`，保证 `semver.valid(version)` 非空 |
-| `channel` | `'release' \| 'dev'` | 仅当 `ref === 'refs/tags/v' + baseVersion` 或 `tagsAtHead.includes('v' + baseVersion)` 时为 `'release'` |
+| `channel` | `'release' \| 'dev'` | 显式非空 `ref` 仅在等于 `refs/tags/v` + `baseVersion` 时为 `'release'`。其他 tag 引用报错，非 tag 引用固定为 `'dev'`。仅在 `ref` 缺省或为空串时按 `tagsAtHead` 是否包含 `v` + `baseVersion` 选择频道 |
 | `tag` | `string \| null` | `release` 时为 `'v' + baseVersion`，否则 `null` |
 | `COPORT_VERSION_INVALID` | `baseVersion` 非严格 `X.Y.Z` | `vars.mjs` 不吞错，构建进程 exit 1 |
 | `COPORT_TAG_MISMATCH` | `ref` 以 `refs/tags/` 开头但与 `v${baseVersion}` 不等 | 同上，CI 阻断错误 tag 发布 |
@@ -440,7 +440,7 @@ sequenceDiagram
 ```js
 resolveCoportVersion({ baseVersion: '0.1.0', ref: 'refs/tags/v0.1.0', tagsAtHead: ['v0.1.0'], shortSha: '33c9177b' })
 // => { version: '0.1.0', channel: 'release', tag: 'v0.1.0' }
-resolveCoportVersion({ baseVersion: '0.1.0', ref: 'refs/pull/8/merge', tagsAtHead: ['v1.0.238'], shortSha: '33c9177b' })
+resolveCoportVersion({ baseVersion: '0.1.0', ref: 'refs/heads/main', tagsAtHead: ['v0.1.0'], shortSha: '33c9177b' })
 // => { version: '0.1.0-dev.g33c9177b', channel: 'dev', tag: null }
 ```
 
@@ -585,8 +585,8 @@ coport://open?directory=%2FUsers%2Fme%2Fboard-a&directory=%2FUsers%2Fme%2Fboard-
 | 用户场景／验收项 | 级别 | 自动化入口（L0–L3）／验收方式 | 用户视角通过标准与证据 |
 |---|---|---|---|
 | 打包产出独立身份的 Coport 安装包、签名与校验文件 | L2 `[重测·收尾]` | `ARCH=arm64 node scripts/build-macos.mjs && node scripts/coport/verify-release.mjs dist`（`verify-release.mjs` 为提议新增） | 产出 `Coport.app`、`coport-<version>-macos-arm64.{dmg,zip}` 与 `SHA256SUMS.txt`；`shasum -a 256 -c` 全通过；`CFBundleIdentifier=local.coport.app`；app 与 `coport-mcp` 均通过 `codesign --verify --strict`；随包有 LICENSE/NOTICES 且无 clink/automator；退出码 0 |
-| 版本号按发布 tag 与开发构建正确生成且 tag 错配阻断发布 | L0 | `node --experimental-strip-types --test scripts/coport/sim/standalone.test.mjs`（提议新增，`version` 组） | 覆盖：匹配 tag 输出 `0.1.0`；非 tag 输出 `0.1.0-dev.g<sha8>`；HEAD 上历史 `v1.0.238` 被忽略；无 git 回退 `dev.local`；错配 tag 抛 `COPORT_TAG_MISMATCH`；非法基础版本抛 `COPORT_VERSION_INVALID`；退出码 0 |
-| 应用内各处展示版本 0.1.0 且无 1.0.238 残留 | L2 `[重测·收尾]` | `node scripts/coport/sim/standalone_app.mjs "$APP" --scenario brand-ui`（提议新增） | 设置页、空启动页 `Version:` 与托盘 tooltip 均等于 `Info.plist` `CFBundleShortVersionString` 且匹配 `^0\.1\.0(-dev\.g[0-9a-f]{8})?$`，页面不含 `1.0.2`；保留报告 JSON 与截图 |
+| 版本号按发布 tag 与开发构建正确生成且 tag 错配阻断发布 | L0 | `node --experimental-strip-types --test scripts/coport/sim/standalone.test.mjs`（提议新增，`version` 组） | 覆盖：匹配 tag 输出 `0.1.0`；显式非 tag 引用即使遇到匹配的 HEAD tag 仍输出 `0.1.0-dev.g<sha8>`；本地 HEAD 上历史 `v1.0.238` 被忽略；无 git 回退 `dev.local`；错配 tag 抛 `COPORT_TAG_MISMATCH`；非法基础版本抛 `COPORT_VERSION_INVALID`；退出码 0 |
+| 应用内各处展示版本 0.1.0 且无 1.0.238 残留 | L2 `[重测·收尾]` | `node scripts/coport/sim/standalone_app.mjs "$APP" --scenario brand-ui`（提议新增） | 设置页、空启动页 `Version:` 与托盘 tooltip 均等于 `Info.plist` `CFBundleShortVersionString` 且匹配由 `app/package.json` 的 `version` 推导的发行版或 `-dev.g<sha8>` 开发版，页面不含 `1.0.2`；保留报告 JSON 与截图 |
 | 应用包仅向系统声明 coport:// 协议 | L1 | `verify-release.mjs`（`Info.plist` 检查）+ `standalone.test.mjs`（`electron-builder.yml` 一致性组） | `CFBundleURLTypes` 协议列表恰为 `['coport']`；源码不含 `setAsDefaultProtocolClient('tabby')`；退出码 0 |
 | 通过 coport://open 链接在冷启动和已运行时打开目标目录标签 | L1 + L2 | L1：`node --experimental-strip-types --test scripts/coport/sim/local-folder-shell.test.mjs`（扩展 `coport://` 与拒绝 `tabby://` 用例）；L2：`standalone_app.mjs "$APP" --scenario url`（提议新增） | 冷启动与 second-instance 两种方式均打开 cwd 等于目标目录的本地终端标签；`tabby://` 参数不新建标签并记录 `reason=legacy_scheme`；保留测试输出与主进程日志 |
 | 安装 0.1.0 后 Coport 接管 coport:// 且不占用 tabby:// | L3 | 维护者主机安装打包版并首启后，通过 JXA 查询 `LSCopyDefaultHandlerForURLScheme('coport')` 与 `'tabby'`（`standalone_app.mjs --scenario launchservices`，提议） | `coport` 默认处理器为 `local.coport.app`；`tabby` 不指向 `local.coport.app`（若历史测试包注册未能经 API 释放，记录日志与已知边界不阻塞） |
