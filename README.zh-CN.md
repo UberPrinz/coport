@@ -8,14 +8,13 @@ Coport 让 **Claude Code、Cursor、Codex 与工程师共用同一串口** 协�
 
 > **当前支持平台：** 首发支持 **macOS Apple Silicon (`arm64`)**，采用 ad-hoc 签名。Windows / Linux 跨平台支持见 [#11](https://github.com/UberPrinz/coport/issues/11)，Apple Developer 公证签名与 Homebrew Cask 分发见 [#10](https://github.com/UberPrinz/coport/issues/10)。
 
-<!-- DEMO_PLACEHOLDER: 实机录制 30 秒演示 GIF/视频后替换此处占位 -->
-> **30 秒实机演示（即将补充）**
->
-> *真机录制 GIF / 截图占位：*
-> 1. 工程师在 Coport 打开 `921600` 串口控制台，开发板后台日志持续滚动。
-> 2. Claude Code / Cursor 通过 `open_serial` 加入**同一串口会话**（`reused: true`），零 `port_busy` 抢口冲突。
-> 3. 工程师在终端键入半行命令时，AI 写入被写入仲裁 cleanly 拦截（返回 `busy`），绝不在线路上拼串。
-> 4. 点击串口工具栏 **Files**，零板端预装浏览目录与上传下载文件，后台日志照常输出且终端画面不刷屏。
+![Coport 人机共享串口、写入仲裁与串口文件浏览器演示](docs/assets/coport-demo.gif)
+
+*功能演示（基于 Coport 与真实 `coport-mcp` 在模拟串口环境实抓）：*
+1. **人机共享串口** — 工程师串口控制台（`115200` 8N1）与 Claude Code 通过 `open_serial` 共用同一端口（`reused: true`），零 `port_busy` 抢口冲突。
+2. **写入仲裁保护** — 工程师键入半行未回车命令时，AI 调用 `write_serial` 被写入仲裁安全拦截（`code: "busy"`），绝不在线路上拼串。
+3. **无缝接力执行** — 工程师回车完成后，AI 指令自动顺滑执行，无需断连重连。
+4. **零侵入串口文件浏览器** — 点击串口工具栏 **Files**，免板端预装浏览与传输文件，后台 `/dev/console` 日志持续输出且终端画面不刷屏。
 
 ## 核心能力
 
