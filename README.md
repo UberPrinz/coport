@@ -8,14 +8,13 @@ Coport lets **Claude Code, Cursor, Codex, and human engineers share the exact sa
 
 > **Platform status:** Currently supports **macOS Apple Silicon (`arm64`)** with ad-hoc signing. Windows & Linux support is tracked in [#11](https://github.com/UberPrinz/coport/issues/11), and Apple Developer notarization / Homebrew Cask in [#10](https://github.com/UberPrinz/coport/issues/10).
 
-<!-- DEMO_PLACEHOLDER: Replace with 30s real-hardware demo GIF/video once recorded -->
-> **Demo Preview (30s Walkthrough — Coming Soon)**
->
-> *Placeholder for real-board demo GIF/screenshots:*
-> 1. Human opens a `921600` UART console in Coport while board logs stream continuously.
-> 2. Claude Code / Cursor joins the **same** serial port via `open_serial` (`reused: true`) — zero port-busy errors.
-> 3. Human types a partial command; AI write is cleanly arbitrated (`busy`) instead of interleaving bytes on the wire.
-> 4. Click **Files** in the serial toolbar to browse/upload/download over serial with zero preinstalled board tools and zero terminal clutter.
+![Coport shared-serial, write arbitration, and serial file browser demo](docs/assets/coport-demo.gif)
+
+*Walkthrough (captured from Coport + `coport-mcp` over simulated UART):*
+1. **Shared Serial** — Human UART console (`115200` 8N1) and Claude Code join the exact same port via `open_serial` (`reused: true`), with zero `port_busy` errors.
+2. **Write Arbitration** — Human types an unsubmitted half-line; AI `write_serial` yields cleanly with `code: "busy"` instead of interleaving bytes on the wire.
+3. **Seamless Handoff** — Once the human presses `Enter`, AI commands execute cleanly with zero reconnects.
+4. **Non-Intrusive Serial Files** — Click **Files** to browse and transfer board files over plain UART with zero board preinstall while `/dev/console` logs keep running untouched.
 
 ## Capabilities
 
