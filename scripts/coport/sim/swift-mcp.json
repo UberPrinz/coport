@@ -80,7 +80,7 @@
       "name": "exec"
     },
     {
-      "description": "Get the currently viewed log snapshot: device_path, local_path, filter and search. log is null when no file is open. Local snapshot expires when Coport quits.",
+      "description": "Reserved compatibility tool for the planned built-in log viewer; currently always returns { \"log\": null }.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},

@@ -12,7 +12,7 @@ import { evaluate, renderer, waitFor } from './sim/renderer.mjs'
 const bundle = resolve(process.argv[2] ?? 'dist/mac-arm64/Coport.app')
 const executable = join(bundle, 'Contents/MacOS/Coport')
 const plist = join(bundle, 'Contents/Info.plist')
-assert.equal(execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print CFBundleIdentifier', plist], { encoding: 'utf8' }).trim(), 'local.coport.app')
+assert.equal(execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print CFBundleIdentifier', plist], { encoding: 'utf8' }).trim(), 'io.github.uberprinz.coport')
 const run = await realpath(await mkdtemp(join(tmpdir(), 'coport-smoke-')))
 const endpoint = join(run, 'mcp.sock')
 const requireApp = createRequire(new URL('../../app/package.json', import.meta.url))
@@ -126,7 +126,7 @@ async function start () {
             assert.ok(command.startsWith(bundle + '/'), command)
         }
     }
-    console.log(JSON.stringify({ case: 'startup', bundleId: 'local.coport.app', renderer: 'ready',
+    console.log(JSON.stringify({ case: 'startup', bundleId: 'io.github.uberprinz.coport', renderer: 'ready',
         originalSwiftDescendants: 0, socketMode: '0600', ...info }))
     return { port, target }
 }

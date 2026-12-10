@@ -4,7 +4,7 @@
 - 目标与现状：在 CoPort 串口标签页接入与 ADB 一致的共享文件面板，实现零板端预装、后台持续日志不停机、终端画面静默共存以及 921600 高速双向文件传输。现状：`origin/main` 已有主进程共享串口（`SerialHub`/`SerialExec`/`HeadlessTerminal`）与共享 `sftp-panel`（`FileBackend` + `FilePanelStateCoordinator`），缺少串口线路租约、前置控制台分流、板端临时子 Shell 文件通道及 `tabby-serial` 面板接入。
 - 约束：面向 macOS arm64；真机验证设备为 FTDI `/dev/cu.usbserial-A45P861Z`（921600 8N1 `-crtscts`，Buildroot Linux 6.1.83 aarch64，BusyBox 1.35.0 ash）；本机无 Docker/BusyBox，精简工具降级在 L2 垫片和 L3 实机受限环境中覆盖；同仓串行交接，写工作区期间不并行写。
 - 确认与授权：G1 已确认全部 SFB-1 ~ SFB-8 即为首期 MVP，并明确执行路由（非前端与独立审查用 `codex` `gpt-6.2-astra`，前端用 `antigravity` 默认模型）；G2 已裁决方案 A（线路租约 + 前置分流 + 临时子 Shell）、租约期 4 KiB 人工暂存回放及 P1/P2 预研授权。M0（P1/P2）已在实机全项准出，按 `/dev-flow` 连续推进 M1–M3 直至统一独立审查、G3 真机验收与 G4 汇总 PR 就绪（不合并、不指派 reviewer）。
-- MR 汇总边界：单仓库 `UberPrinz/coport`，当前工作区 `/Users/shenyue/orca/workspaces/coport-tabby/serial_file_browser`，功能分支 `UberPrinz/serial_file_browser`（目标分支 `main`）。M1、M2 以快速静态检查与本阶段定向快测通过并提交 commit 结束；M3 收尾集中执行 1 次全量 L0–L3（含 `[重测·收尾]`）与合并前门禁后交回编排方统一审查，经 G3 后汇总提 PR 并完成 CI。
+- MR 汇总边界：单仓库 `UberPrinz/coport`，当前工作区 `<worktree>/serial_file_browser`，功能分支 `UberPrinz/serial_file_browser`（目标分支 `main`）。M1、M2 以快速静态检查与本阶段定向快测通过并提交 commit 结束；M3 收尾集中执行 1 次全量 L0–L3（含 `[重测·收尾]`）与合并前门禁后交回编排方统一审查，经 G3 后汇总提 PR 并完成 CI。
 
 ## MVP 建议
 
@@ -42,7 +42,7 @@ MVP 由 **M1、M2、M3** 共同构成；**M0** 为已完成的前置预研，不
 
 | 仓库／现有工作区 | 当前任务与责任 | 里程碑起始提交／功能分支／最终目标分支 | 对端／环境依赖 |
 |---|---|---|---|
-| `/Users/shenyue/orca/workspaces/coport-tabby/serial_file_browser` | 补齐独立 worktree 依赖，实现 M1 主进程串口文件引擎、前置分流、线路租约与 IPC，跑通 L0/L1 快测并提交 | 分支 `UberPrinz/serial_file_browser`（起点：spec/plan 提交）→ 最终目标 `main` | 仅主机环境（无需实机串口）；若工作区缺 `node_modules`，按仓库安装脚本或从主仓隔离补齐 |
+| `<worktree>/serial_file_browser` | 补齐独立 worktree 依赖，实现 M1 主进程串口文件引擎、前置分流、线路租约与 IPC，跑通 L0/L1 快测并提交 | 分支 `UberPrinz/serial_file_browser`（起点：spec/plan 提交）→ 最终目标 `main` | 仅主机环境（无需实机串口）；若工作区缺 `node_modules`，按仓库安装脚本或从主仓隔离补齐 |
 
 ## 当前进展与问题
 

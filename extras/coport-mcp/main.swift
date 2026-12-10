@@ -24,7 +24,7 @@ if connection == nil && (environment["COPORT_TEST_SOCKET"] == nil || environment
         launcher.arguments = ["--coport-background", "--user-data-dir=\(data)", "--remote-debugging-port=0"]
     } else {
         launcher.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        launcher.arguments = ["-g", "-j", "-b", "local.coport.app", "--args", "--coport-background"]
+        launcher.arguments = ["-g", "-j", "-b", "io.github.uberprinz.coport", "--args", "--coport-background"]
     }
     launcher.standardOutput = FileHandle.standardError
     try? launcher.run()

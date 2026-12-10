@@ -2,7 +2,7 @@
 
 - 方案与基线：[docs/specs/coport-standalone.md](../specs/coport-standalone.md)，分支 `UberPrinz/product_able`，基线提交 `33c9177b`（与 `origin/main` 一致）。
 - 目标与现状：当前仓库仍携带 Tabby 上游白名单门禁、`v1.0.238` 历史版本推导、`tabby://` URL 协议、Mixpanel/Sentry/Keygen/Tabby Web 云同步、`web`/`tabby-web`/`snap`/旧 Automator workflow 及界面/CLI/MCP/多语言中的 Tabby 品牌残留。目标是将其收敛为面向嵌入式工程师的独立发布工程，交付首个 macOS arm64 版本 `0.1.0`，同时保留 `tabby-plugin-manager` 及 Tabby 插件市场兼容。
-- 约束：沿用现有仓库 `UberPrinz/coport` 与当前工作区 `/Users/shenyue/orca/workspaces/coport-tabby/product_able`（不新建仓库、不建嵌套 worktree）；首发 macOS arm64 ad-hoc 签名；同一工作区按里程碑串行交接，禁止并行写入同一工作区。
+- 约束：沿用现有仓库 `UberPrinz/coport` 与当前 worktree 工作区（不新建仓库、不建嵌套 worktree）；首发 macOS arm64 ad-hoc 签名；同一工作区按里程碑串行交接，禁止并行写入同一工作区。
 - 确认与授权：G1 已由用户明确确认（采用选项 A 独立发布基线、`0.1.0` 版本、`coport://` 协议、保留插件商店、首发 macOS ad-hoc 签名）；独立方案（`antigravity` · `Claude Opus 5.5`）与编排方方案已完成合成且无实质分歧，G2 自动通过；当前已获授权连续推进全部里程碑（M1–M3）直至统一独立审查、G3 真机验收与汇总 MR 就绪。
 - MR 汇总边界：全部功能里程碑（M1–M3）沿用同一功能分支 `UberPrinz/product_able`，目标合并分支 `main`；中间里程碑以快速静态检查＋定向快测通过并提交 commit 结束（不做中间审查、不跑收尾重测），待 M3 收尾集中执行 1 次全量 L0–L3 与唯一一次累计 diff 独立审查后，统一创建/更新汇总 MR 并跟进 CI。
 
@@ -38,7 +38,7 @@ MVP 覆盖：**M1 + M2 + M3** 共同构成完整 `coport-standalone-v0.1` MVP �
 
 | 仓库／现有工作区 | 当前任务与责任 | 里程碑起始提交／功能分支／最终目标分支 | 对端／环境依赖 |
 |---|---|---|---|
-| `/Users/shenyue/orca/workspaces/coport-tabby/product_able` | M1 编码、定向快测、更新交付记录并提交 commit | 起始：`94a3588a`／分支：`UberPrinz/product_able`／目标：`main` | 本地 Node 22+、Yarn Classic 1.22、主仓 APFS CoW `node_modules` |
+| `<worktree>/product_able` | M1 编码、定向快测、更新交付记录并提交 commit | 起始：`94a3588a`／分支：`UberPrinz/product_able`／目标：`main` | 本地 Node 22+、Yarn Classic 1.22、主仓 APFS CoW `node_modules` |
 
 ## 当前进展与问题
 

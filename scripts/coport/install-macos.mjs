@@ -8,7 +8,7 @@ import { installCoportWorkflows, refreshCoportWorkflowServices } from '../../tab
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const lsregister = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
-const expectedBundleId = 'local.coport.app'
+const expectedBundleId = 'io.github.uberprinz.coport'
 
 function usage () {
     console.log(`Usage: node scripts/coport/install-macos.mjs [options]

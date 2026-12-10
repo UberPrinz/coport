@@ -113,7 +113,7 @@ try {
     const infoResult = run('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', join(contents, 'Info.plist')])
     if (check('Info.plist readable', 0, infoResult.status)) {
         const info = plist.parse(infoResult.stdout)
-        check('CFBundleIdentifier', 'local.coport.app', info.CFBundleIdentifier)
+        check('CFBundleIdentifier', 'io.github.uberprinz.coport', info.CFBundleIdentifier)
         check('CFBundleShortVersionString', version, info.CFBundleShortVersionString)
         check('CFBundleURLSchemes', ['coport'], info.CFBundleURLTypes?.flatMap(type => type.CFBundleURLSchemes ?? []) ?? [])
         check('NSHumanReadableCopyright', 'Copyright © 2026 Coport contributors', info.NSHumanReadableCopyright)

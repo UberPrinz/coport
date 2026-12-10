@@ -1,6 +1,6 @@
 # Coport 目录速开终端与 macOS Finder 接管
 
-交付分级：**M**。本方案在单仓库 `/Users/shenyue/project/coport-tabby` 内打通「Finder 外部接管 + Coport 内部目录速开 + 标签栏拖拽 + 串口/ADB 智能分屏」四条入口，彻底消除在 macOS 上解压目录后仍需切换系统自带 Terminal.app 的割裂感。本次为完整范围定版方案，可一次交付。
+交付分级：**M**。本方案在单仓库 `UberPrinz/coport` 内打通「Finder 外部接管 + Coport 内部目录速开 + 标签栏拖拽 + 串口/ADB 智能分屏」四条入口，彻底消除在 macOS 上解压目录后仍需切换系统自带 Terminal.app 的割裂感。本次为完整范围定版方案，可一次交付。
 
 ## 需求与验收
 

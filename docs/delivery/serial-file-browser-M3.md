@@ -62,7 +62,7 @@ L3 的 100 项列表五次分别为 63.76、64.31、63.87、64.82、63.92 ms；5
 | 逐个内置插件执行下列 typings 命令（14 个） | 0 | 10 s |
 | `node scripts/build-modules.mjs` | 0 | 29 s |
 | `node scripts/prepackage-plugins.mjs` | 0 | 4 s |
-| `COPORT_ELECTRON_DIST=/Users/shenyue/project/coport-tabby/dist/coport-m0/electron COPORT_BUILD_OUTPUT="$PWD/dist/coport-serial-fs" ARCH=arm64 node scripts/build-macos.mjs` | 0 | 45 s |
+| `COPORT_ELECTRON_DIST=<repo-root>/dist/coport-m0/electron COPORT_BUILD_OUTPUT="$PWD/dist/coport-serial-fs" ARCH=arm64 node scripts/build-macos.mjs` | 0 | 45 s |
 | `codesign --verify --deep --strict "$APP"` | 0 | <1 s |
 | `node scripts/coport/sim/build-fixtures.mjs` | 0 | 4 s |
 | `node --test scripts/coport/sim/{serial-fs-protocol,serial-fs-demux,serial-arbitration,serial-fs-mcp,mcp-peer-uid}.test.cjs` | 0 | 30 s，32/32 |

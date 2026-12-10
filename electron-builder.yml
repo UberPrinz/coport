@@ -1,6 +1,6 @@
 ---
-# coport: Keep the original Coport application identity.
-appId: local.coport.app
+# coport: Use reverse-DNS GitHub Pages bundle ID for independent Coport releases.
+appId: io.github.uberprinz.coport
 productName: Coport
 copyright: "Copyright © 2026 Coport contributors"
 compression: normal

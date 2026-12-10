@@ -37,7 +37,7 @@ MVP 覆盖：M1 + M2 + M3 共同构成完整首期范围。
 
 | 仓库 / 现有工作区 | 当前任务与责任 | 里程碑起始提交 / 功能分支 / 最终目标分支 | 对端 / 环境依赖 |
 |---|---|---|---|
-| `/Users/shenyue/project/coport-tabby` | 实现 M1 主进程原生扩展、纯引用计数、参数持久化、IPC 扩展与 M1 定向测试 | `a769282a` / `feat/serial-ux-reliability` / `main` | macOS arm64 本机 `clang`、Node 22、Electron 43 |
+| `<repo-root>` (`UberPrinz/coport`) | 实现 M1 主进程原生扩展、纯引用计数、参数持久化、IPC 扩展与 M1 定向测试 | `a769282a` / `feat/serial-ux-reliability` / `main` | macOS arm64 本机 `clang`、Node 22、Electron 43 |
 
 ## 当前进展与问题
 
