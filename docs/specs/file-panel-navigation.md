@@ -1,6 +1,6 @@
 # 文件面板状态保值、收藏与键盘快速过滤
 
-交付分级：**M**。本方案在单仓库 `/Users/shenyue/project/coport-tabby` 内增强 `tabby-ssh` 与 `tabby-adb` 共用的文件面板（`SFTPPanelComponent`），解决 ADB 首次打开写死 `/sdcard` 卡死 `Loading`、无上次目录保值、无收藏与无输入即过滤的问题。本次为完整范围定版方案，可一次交付。
+交付分级：**M**。本方案在单仓库 `UberPrinz/coport` 内增强 `tabby-ssh` 与 `tabby-adb` 共用的文件面板（`SFTPPanelComponent`），解决 ADB 首次打开写死 `/sdcard` 卡死 `Loading`、无上次目录保值、无收藏与无输入即过滤的问题。本次为完整范围定版方案，可一次交付。
 
 ## 需求与验收
 

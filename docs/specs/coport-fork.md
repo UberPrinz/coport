@@ -24,7 +24,7 @@
 | R8 可维护 | 代码审阅与同步上游 | 新增代码集中在 `app/lib/coport/` 和 `tabby-adb` 包中。对上游文件的修改全部登记在 `docs/coport/upstream-changes.md`；白名单之外的上游文件没有 diff（由脚本校验）；附季度同步流程。此项已由[独立工程化方案](coport-standalone.md)取代 |
 
 默认决定（用户授权代选）：
-- 沿用 `local.coport.app` 身份。数据目录为 `~/Library/Application Support/Coport`，与原 App 相同，`mcp.sock` 路径不变。
+- 沿用 `local.coport.app` 身份（历史首期方案；自 v0.1.0 公开发布起已正式化为 `io.github.uberprinz.coport`，见[独立工程化方案](coport-standalone.md)）。数据目录为 `~/Library/Application Support/Coport`，与原 App 相同，`mcp.sock` 路径不变。
 - 原 App 退役，两者不同时安装。原 App 仍在运行时，新应用监听 socket 会得到 EADDRINUSE，此时明确报错，不抢占。
 - 签名方式为 ad-hoc，与原构建一致。
 - 每季度合入一次 Tabby 稳定版。

@@ -63,13 +63,42 @@ test('protocol: supports Coport scheme, command casing and typed options', async
     assert.equal(parseCoportURL('coport://[broken'), null)
 })
 
-test('protocol: packager declares only Coport and startup registers the shared scheme', () => {
+test('identity: bundle ID is formalized to io.github.uberprinz.coport across packager, shim, and verification scripts', () => {
+    const bundleId = 'io.github.uberprinz.coport'
     const builder = yaml.load(read('electron-builder.yml'))
+    assert.equal(builder.appId, bundleId)
     assert.deepEqual(builder.protocols, [{ name: 'Coport URL', schemes: ['coport'] }])
+
+    const mainSwift = read('extras/coport-mcp/main.swift')
+    assert.ok(mainSwift.includes(`"-b", "${bundleId}"`), 'extras/coport-mcp/main.swift should launch formalized bundle ID')
+    assert.doesNotMatch(mainSwift, /local\.coport\.app/)
+
+    for (const file of [
+        'scripts/coport/install-macos.mjs',
+        'scripts/coport/verify-release.mjs',
+        'scripts/coport/smoke.mjs',
+        'scripts/coport/sim/standalone_app.mjs',
+    ]) {
+        const content = read(file)
+        assert.ok(content.includes(bundleId), `${file} should reference ${bundleId}`)
+        assert.doesNotMatch(content, /local\.coport\.app/, `${file} should not retain local.coport.app`)
+    }
+
     const main = read('app/lib/index.ts')
     assert.match(main, /setAsDefaultProtocolClient\(COPORT_URL_SCHEME/)
     assert.doesNotMatch(main, /setAsDefaultProtocolClient\(\s*['"]tabby['"]/)
     assert.match(main, /removeAsDefaultProtocolClient\('tabby'\)/)
+})
+
+test('mcp: get_view_state description transparently documents reserved null behavior and stays synced with wire fixture', () => {
+    const mcpToolsSrc = read('app/lib/coport/mcpTools.ts')
+    const fixture = JSON.parse(read('scripts/coport/sim/swift-mcp.json'))
+    const fixtureTool = fixture.tools.find(entry => entry.name === 'get_view_state')
+    assert.ok(fixtureTool, 'swift-mcp.json should include get_view_state')
+    assert.match(fixtureTool.description, /log.*null/i)
+    assert.match(fixtureTool.description, /reserved|compatibility/i)
+    assert.ok(mcpToolsSrc.includes(`tool('get_view_state', '${fixtureTool.description}')`),
+        'app/lib/coport/mcpTools.ts and scripts/coport/sim/swift-mcp.json must match get_view_state description')
 })
 
 test('cli: help starts with Coport and retains commands and flags', async () => {
@@ -302,12 +331,12 @@ test('docs: both README files describe Coport and link to the other language and
     const { COPORT_LINKS } = await import('../../../tabby-core/src/coportLinks.ts')
     const guide = [
         ['README.md', 'README.zh-CN.md', [
-            'Capabilities', 'Install on macOS', 'MCP clients', 'Coport URL protocol',
-            'Remote Working Directory Detection', 'Plugins', 'Privacy and offline use', 'License and credits',
+            'Capabilities', 'Comparison', 'Install on macOS', 'MCP clients', 'MCP Tools', 'Roadmap',
+            'Coport URL protocol', 'Remote Working Directory Detection', 'Plugins', 'Privacy and offline use', 'License and credits',
         ], ['Shared serial', 'Serial file browser', 'zero telemetry']],
         ['README.zh-CN.md', 'README.md', [
-            '核心能力', 'macOS 安装', 'MCP 客户端', 'Coport URL 协议',
-            '远程工作目录检测', '插件', '隐私与离线使用', '许可与致谢',
+            '核心能力', '方案对比', 'macOS 安装', 'MCP 客户端', 'MCP 工具清单', '路线图',
+            'Coport URL 协议', '远程工作目录检测', '插件', '隐私与离线使用', '许可与致谢',
         ], ['共享串口', '串口文件浏览器', '零遥测']],
     ]
     for (const [file, sibling, headings, localizedTerms] of guide) {
@@ -318,14 +347,46 @@ test('docs: both README files describe Coport and link to the other language and
         }
         for (const term of [
             ...localizedTerms, 'ADB', 'SSH/SFTP', 'Telnet', 'Finder', 'ad-hoc', 'quarantine',
+            'io.github.uberprinz.coport', 'xattr -dr com.apple.quarantine',
             'npm run coport:install', 'Claude Code', 'Cursor', 'Codex',
             '/Applications/Coport.app/Contents/MacOS/coport-mcp', '--tabby',
+            'open_serial', 'read_terminal', 'write_serial', 'prepare_shell', 'exec', 'get_view_state',
+            'issues/9', 'issues/10', 'issues/11', 'issues/12',
             'coport://open?directory=', 'tabby://', 'tabby-plugin', 'Mixpanel', 'Sentry',
             'OSC 1337', 'OSC 7', 'MIT', 'GPL-3.0', 'Clink',
         ]) assert.ok(content.includes(term), `${file}: ${term}`)
     }
-    const cwdHeading = guide[0][2][4]
+    const cwdHeading = guide[0][2][7]
     assert.equal(new URL(COPORT_LINKS.cwdDetectionDoc).hash, `#${cwdHeading.toLowerCase().replaceAll(' ', '-')}`)
+})
+
+test('repo-hygiene: issue templates welcome bilingual feedback, dependabot is throttled, and docs avoid personal paths', () => {
+    for (const template of ['.github/ISSUE_TEMPLATE/issue-report.md', '.github/ISSUE_TEMPLATE/feature_request.md']) {
+        const src = read(template)
+        assert.doesNotMatch(src, /ENGLISH ONLY/i, template)
+        assert.match(src, /English.*中文|中文.*English/i, template)
+    }
+
+    const dependabot = yaml.load(read('.github/dependabot.yml'))
+    assert.equal(dependabot.version, 2)
+    assert.ok(Array.isArray(dependabot.updates) && dependabot.updates.length > 0)
+    for (const entry of dependabot.updates) {
+        const scope = entry.directory ?? JSON.stringify(entry.directories)
+        assert.notEqual(entry.schedule?.interval, 'daily', `dependabot entry for ${scope} should not run daily`)
+        assert.ok((entry['open-pull-requests-limit'] ?? 0) <= 5, `dependabot PR limit for ${scope} should be <= 5`)
+        assert.ok(entry.groups && Object.keys(entry.groups).length > 0, `dependabot entry for ${scope} should group updates`)
+    }
+
+    const docFiles = walkFiles(new URL('docs/', root), name => name.endsWith('.md') || name.endsWith('.txt'))
+    const allowedUserDirs = new Set(['me', 'alice', 'bob', 'user', 'example', 'yourname'])
+    for (const fileUrl of docFiles) {
+        const content = readFileSync(fileUrl, 'utf8')
+        const matches = [...content.matchAll(/\/Users\/([A-Za-z0-9._-]+)/g)]
+        for (const match of matches) {
+            assert.ok(allowedUserDirs.has(match[1].toLowerCase()),
+                `Unexpected personal macOS home path "${match[0]}" in ${fileURLToPath(fileUrl)}`)
+        }
+    }
 })
 
 test('ci: standalone checks and signed artifacts gate tag-only releases', () => {

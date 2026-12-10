@@ -507,8 +507,8 @@ async function launchservices () {
     ].join('\n')])
     const handlers = JSON.parse(stdout)
     await save('launchservices.json', { processes, locks, handlers, installedVersion })
-    assert.equal(handlers.coport, 'local.coport.app')
-    assert.notEqual(handlers.tabby, 'local.coport.app')
+    assert.equal(handlers.coport, 'io.github.uberprinz.coport')
+    assert.notEqual(handlers.tabby, 'io.github.uberprinz.coport')
 }
 
 const scenarios = {

@@ -35,7 +35,7 @@ export const tools = [
         command: { ...string, minLength: 1 }, timeout_ms: integer(1000, 600000, 30000),
         max_output_bytes: integer(1024, 4194304, 262144),
     }, ['command']),
-    tool('get_view_state', 'Get the currently viewed log snapshot: device_path, local_path, filter and search. log is null when no file is open. Local snapshot expires when Coport quits.'),
+    tool('get_view_state', 'Reserved compatibility tool for the planned built-in log viewer; currently always returns { "log": null }.'),
     tool('prepare_shell', 'Prepare serial shell markers. First read_terminal and confirm a shell prompt ending # or $. Rejects fullscreen, pending human input and continuation prompts. Never prepares automatically.'),
     tool('open_serial', 'Open or join a Coport shared serial profile and bind this MCP connection to its session.', {
         path: string, baud: integer(1, 4294967295, 115200), dataBits: integer(5, 8, 8),
