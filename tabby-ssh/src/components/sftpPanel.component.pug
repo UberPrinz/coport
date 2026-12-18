@@ -97,6 +97,18 @@
         i.fas.fa-filter.me-1
         div(translate) Filter
 
+    button.btn.btn-link.btn-sm.flex-shrink-0.d-flex.select-mode-toggle(
+        type='button',
+        data-testid='select-mode-toggle',
+        [class.active]='selectMode',
+        [attr.aria-pressed]='selectMode',
+        [title]='selectMode ? "Exit selection mode (Esc)" : "Select multiple items"',
+        (click)='toggleSelectMode($event)'
+    )
+        i.fas.fa-check-square.me-1(*ngIf='selectMode')
+        i.far.fa-check-square.me-1(*ngIf='!selectMode')
+        div(translate) Select
+
     button.btn.btn-link.btn-sm.flex-shrink-0.d-flex(type='button', (click)='openCreateDirectoryModal()')
         i.fas.fa-plus.me-1
         div(translate) Create directory
@@ -239,7 +251,7 @@
 
     div(*ngIf='sftp && !loadError')
         div(*ngIf='fileList === null', translate) Loading
-        .list-group.list-group-light(*ngIf='fileList !== null', [class.multi-select-active]='selectedCount > 0')
+        .list-group.list-group-light(*ngIf='fileList !== null', [class.multi-select-active]='isMultiSelectActive')
             .list-group-item.list-group-item-action.d-flex.align-items-center(
                 *ngIf='path !== "/" && (!isFilterActive || filteredEntries.length === 0)',
                 data-testid='go-up-item',

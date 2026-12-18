@@ -147,6 +147,7 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
     editingPath: string | null = null
     showFilter = false
     filterText = ''
+    selectMode = false
     selectedIndex = -1
     selectionState: FileSelectionState = createEmptyFileSelection()
     selectionSummary: FileSelectionSummary = EMPTY_FILE_SELECTION_SUMMARY
@@ -243,6 +244,27 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
 
     get selectedCount (): number {
         return this.selectionState.selectedPaths.size
+    }
+
+    get isMultiSelectActive (): boolean {
+        return this.selectMode || this.selectedCount > 0
+    }
+
+    toggleSelectMode (event?: Event): void {
+        event?.preventDefault()
+        event?.stopPropagation()
+        this.showPlacesDropdown = false
+        if (this.selectMode) {
+            this.exitSelectMode()
+        } else {
+            this.selectMode = true
+        }
+        this.focusPanelIfOwned()
+    }
+
+    exitSelectMode (): void {
+        this.selectMode = false
+        this.clearSelection()
     }
 
     get isAllVisibleSelected (): boolean {
@@ -503,6 +525,7 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         this.visibleStartIndex = 0
         this.visibleEndIndex = 0
         this.selectedIndex = -1
+        this.selectMode = false
         this.selectionState = createEmptyFileSelection()
         this.selectionSummary = EMPTY_FILE_SELECTION_SUMMARY
     }
@@ -703,7 +726,7 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             }
             const previousPath = this.currentPath
             if (finalized.path !== previousPath) {
-                this.clearSelection()
+                this.exitSelectMode()
             }
             this.setCurrentPath(finalized.path, true)
             this.clearFilter()
@@ -912,7 +935,7 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             this.focusPanelIfOwned()
             return
         }
-        if (isToggleMod) {
+        if (isToggleMod || this.selectMode) {
             event?.preventDefault()
             event?.stopPropagation()
             this.applySelectionState(toggleItemSelection(this.selectionState, item.fullPath))
@@ -2130,8 +2153,8 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             this.focusPanel()
             return
         }
-        if (this.selectedCount > 0) {
-            this.clearSelection()
+        if (this.selectMode || this.selectedCount > 0) {
+            this.exitSelectMode()
             this.focusPanel()
             return
         }

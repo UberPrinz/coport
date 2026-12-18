@@ -3537,8 +3537,30 @@ try {
             await panel.navigate(${JSON.stringify(remoteDir)})
             panel.cdr.detectChanges()
 
-            // 1. Cmd+A selects all visible entries, filter '.log' prunes hidden items immediately
+            // 0. Discoverability checks: subtle default checkbox (~0.3), no checkbox on go-up, Select toggle enters/exits multi-select
             const panelEl = document.querySelector(${JSON.stringify(tabSelector + ' sftp-panel')})
+            const goUpHasCheckbox = Boolean(panelEl.querySelector('[data-testid="go-up-item"] [data-testid="row-checkbox"]'))
+            const firstCheckbox = panelEl.querySelector('.file-row [data-testid="row-checkbox"]')
+            const defaultCheckboxOpacity = firstCheckbox ? parseFloat(getComputedStyle(firstCheckbox).opacity) : -1
+            const selectToggleBtn = panelEl.querySelector('[data-testid="select-mode-toggle"]')
+            selectToggleBtn.click()
+            panel.cdr.detectChanges()
+            await new Promise(resolve => setTimeout(resolve, 180))
+            const selectModeAfterToggleOn = panel.selectMode
+            const selectBtnActiveAfterOn = selectToggleBtn.classList.contains('active')
+            const hasMultiSelectActiveClass = Boolean(panelEl.querySelector('.list-group.multi-select-active'))
+            const checkboxOpacityInSelectMode = parseFloat(getComputedStyle(panelEl.querySelector('.file-row [data-testid="row-checkbox"]')).opacity)
+            const aLogRow = panelEl.querySelector('.file-row[data-name="a.log"]')
+            aLogRow.click()
+            panel.cdr.detectChanges()
+            const selectedAfterRowClickInSelectMode = panel.getSelectedItems().map(x => x.name)
+            panelEl.focus()
+            panelEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+            panel.cdr.detectChanges()
+            const selectModeAfterEsc = panel.selectMode
+            const countAfterEsc = panel.getSelectedCount()
+
+            // 1. Cmd+A selects all visible entries, filter '.log' prunes hidden items immediately
             panelEl.focus()
             panelEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true, cancelable: true }))
             const countAfterSelectAll = panel.getSelectedCount()
@@ -3597,6 +3619,15 @@ try {
             }
 
             return {
+                goUpHasCheckbox,
+                defaultCheckboxOpacity,
+                selectModeAfterToggleOn,
+                selectBtnActiveAfterOn,
+                hasMultiSelectActiveClass,
+                checkboxOpacityInSelectMode,
+                selectedAfterRowClickInSelectMode,
+                selectModeAfterEsc,
+                countAfterEsc,
                 countAfterSelectAll,
                 selectedAfterFilter,
                 selectedAfterClearFilter,
@@ -3613,6 +3644,15 @@ try {
             }
         })()`, 25000)
 
+        assert.equal(result.goUpHasCheckbox, false, label)
+        assert.ok(Math.abs(result.defaultCheckboxOpacity - 0.3) < 0.05, `${label}: defaultCheckboxOpacity=${result.defaultCheckboxOpacity}`)
+        assert.equal(result.selectModeAfterToggleOn, true, label)
+        assert.equal(result.selectBtnActiveAfterOn, true, label)
+        assert.equal(result.hasMultiSelectActiveClass, true, label)
+        assert.equal(result.checkboxOpacityInSelectMode, 1, label)
+        assert.deepEqual(result.selectedAfterRowClickInSelectMode, ['a.log'], label)
+        assert.equal(result.selectModeAfterEsc, false, label)
+        assert.equal(result.countAfterEsc, 0, label)
         assert.equal(result.countAfterSelectAll, 6, label)
         assert.deepEqual(result.selectedAfterFilter, ['a.log', 'b.log'], label)
         assert.deepEqual(result.selectedAfterClearFilter, ['a.log', 'b.log'], label)

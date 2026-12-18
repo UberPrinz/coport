@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { performance } from 'node:perf_hooks'
 import { describe, it } from 'node:test'
@@ -581,5 +582,134 @@ describe('SFTPPanelComponent multi-select interactions (M1)', () => {
         assert.equal(errors.length, 0)
 
         panel.ngOnDestroy()
+    })
+
+    it('supports top-bar Select toggle mode, row-click toggling, Esc/toggle exit, and preserves default interactions when off', async () => {
+        const dirs: Record<string, SFTPFile[]> = {
+            '/logs': [
+                makeEntry('/logs', 'sub', { isDirectory: true }),
+                makeEntry('/logs', 'a.log', { size: 10 }),
+                makeEntry('/logs', 'b.log', { size: 20 }),
+                makeEntry('/logs', 'c.log', { size: 30 }),
+            ],
+            '/logs/sub': [
+                makeEntry('/logs/sub', 'nested.log', { size: 40 }),
+            ],
+        }
+        const { panel, opened } = await createMountedPanel(dirs)
+
+        // Initially selectMode is off and multi-select is inactive
+        assert.equal(panel.selectMode, false)
+        assert.equal(panel.isMultiSelectActive, false)
+
+        // Toggle Select button ON -> enters multi-select mode even with 0 checked items and closes places dropdown
+        panel.showPlacesDropdown = true
+        panel.toggleSelectMode(makeMouseEvent())
+        assert.equal(panel.selectMode, true)
+        assert.equal(panel.isMultiSelectActive, true)
+        assert.equal(panel.showPlacesDropdown, false)
+        assert.equal(panel.getSelectedCount(), 0)
+
+        // Plain row click on a file or directory toggles selection without opening/downloading/navigating
+        const subIdx = panel.filteredFileList.findIndex(item => item.name === 'sub')
+        const aIdx = panel.filteredFileList.findIndex(item => item.name === 'a.log')
+        const bIdx = panel.filteredFileList.findIndex(item => item.name === 'b.log')
+        const cIdx = panel.filteredFileList.findIndex(item => item.name === 'c.log')
+        panel.onItemClick(panel.filteredFileList[subIdx], subIdx, makeMouseEvent())
+        panel.onItemClick(panel.filteredFileList[aIdx], aIdx, makeMouseEvent())
+        await new Promise(resolve => setImmediate(resolve))
+        assert.equal(panel.path, '/logs')
+        assert.equal(opened.length, 0)
+        assert.deepEqual(panel.getSelectedItems().map(item => item.name), ['sub', 'a.log'])
+
+        // Clicking an already-checked row or checkbox in selectMode toggles it off while staying in selectMode
+        panel.onItemClick(panel.filteredFileList[subIdx], subIdx, makeMouseEvent())
+        panel.onCheckboxClick(panel.filteredFileList[bIdx], bIdx, makeMouseEvent())
+        assert.equal(panel.selectMode, true)
+        assert.deepEqual(panel.getSelectedItems().map(item => item.name), ['a.log', 'b.log'])
+
+        // Shift+click range selection still works inside selectMode
+        panel.onItemClick(panel.filteredFileList[cIdx], cIdx, makeMouseEvent({ shiftKey: true }))
+        assert.deepEqual(panel.getSelectedItems().map(item => item.name), ['b.log', 'c.log'])
+
+        // Refreshing the same directory preserves selectMode and surviving selections
+        await panel.navigate('/logs')
+        assert.equal(panel.selectMode, true)
+        assert.deepEqual(panel.getSelectedItems().map(item => item.name), ['b.log', 'c.log'])
+
+        // Clicking Select toggle button again exits selectMode and clears selection
+        panel.toggleSelectMode(makeMouseEvent())
+        assert.equal(panel.selectMode, false)
+        assert.equal(panel.isMultiSelectActive, false)
+        assert.equal(panel.getSelectedCount(), 0)
+
+        // Esc exits selectMode and clears selection while keeping filter active for the next Esc
+        panel.showFilter = true
+        panel.onFilterTextChange('.log')
+        panel.toggleSelectMode(makeMouseEvent())
+        panel.onItemClick(panel.filteredFileList[0], 0, makeMouseEvent())
+        assert.equal(panel.selectMode, true)
+        assert.equal(panel.getSelectedCount(), 1)
+        panel.onKeyDown(makeKeyEvent('Escape'))
+        assert.equal(panel.selectMode, false)
+        assert.equal(panel.isMultiSelectActive, false)
+        assert.equal(panel.getSelectedCount(), 0)
+        assert.equal(panel.showFilter, true)
+        assert.equal(panel.filterText, '.log')
+
+        // Esc also exits empty selectMode (0 items checked) before clearing filter
+        panel.toggleSelectMode(makeMouseEvent())
+        assert.equal(panel.selectMode, true)
+        panel.onKeyDown(makeKeyEvent('Escape'))
+        assert.equal(panel.selectMode, false)
+        assert.equal(panel.showFilter, true)
+        panel.onKeyDown(makeKeyEvent('Escape'))
+        assert.equal(panel.showFilter, false)
+
+        // Navigating to a different directory exits selectMode
+        panel.toggleSelectMode(makeMouseEvent())
+        assert.equal(panel.selectMode, true)
+        await panel.navigate('/logs/sub')
+        assert.equal(panel.selectMode, false)
+        assert.equal(panel.getSelectedCount(), 0)
+
+        // Back in /logs with selectMode OFF: default checkbox, Cmd+click, Shift+click, Cmd+A, and plain-click open all work
+        await panel.navigate('/logs')
+        panel.onCheckboxClick(panel.filteredFileList[aIdx], aIdx, makeMouseEvent())
+        assert.equal(panel.selectMode, false)
+        assert.equal(panel.isMultiSelectActive, true)
+        assert.equal(panel.getSelectedCount(), 1)
+        panel.onItemClick(panel.filteredFileList[cIdx], cIdx, makeMouseEvent({ shiftKey: true }))
+        assert.equal(panel.getSelectedCount(), 3)
+        panel.onItemClick(panel.filteredFileList[bIdx], bIdx, makeMouseEvent({ metaKey: true }))
+        assert.equal(panel.getSelectedCount(), 2)
+        panel.onKeyDown(makeKeyEvent('a', { metaKey: true }))
+        assert.equal(panel.getSelectedCount(), 4)
+        panel.onItemClick(panel.filteredFileList[aIdx], aIdx, makeMouseEvent())
+        await new Promise(resolve => setImmediate(resolve))
+        assert.equal(panel.getSelectedCount(), 0)
+        assert.equal(panel.isMultiSelectActive, false)
+        assert.deepEqual(opened, ['a.log'])
+
+        panel.ngOnDestroy()
+    })
+
+    it('keeps row-checkbox subtly visible by default, full opacity in multi-select/checked states, absent on go-up, and wires Select toggle in template', () => {
+        const pug = readFileSync(new URL('../src/components/sftpPanel.component.pug', import.meta.url), 'utf8')
+        const scss = readFileSync(new URL('../src/components/sftpPanel.component.scss', import.meta.url), 'utf8')
+
+        assert.match(pug, /data-testid='select-mode-toggle'/)
+        assert.match(pug, /\[class\.active\]='selectMode'/)
+        assert.match(pug, /\[attr\.aria-pressed\]='selectMode'/)
+        assert.match(pug, /\(click\)='toggleSelectMode\(\$event\)'/)
+        assert.match(pug, /div\(translate\) Select/)
+        assert.match(pug, /\[class\.multi-select-active\]='isMultiSelectActive'/)
+
+        const goUpBlock = pug.slice(pug.indexOf("data-testid='go-up-item'"), pug.indexOf('.virtual-spacer'))
+        assert.equal(goUpBlock.includes('row-checkbox'), false)
+
+        assert.match(scss, /\.row-checkbox\s*\{[^}]*opacity:\s*0?\.3\b/)
+        assert.match(scss, /\.file-row:hover\s+\.row-checkbox,\s*\.file-row:focus-within\s+\.row-checkbox\s*\{[^}]*opacity:\s*0?\.85\b/)
+        assert.match(scss, /\.multi-select-active\s+\.file-row\s+\.row-checkbox,\s*\.file-row\.checked\s+\.row-checkbox\s*\{[^}]*opacity:\s*1\b/)
     })
 })
