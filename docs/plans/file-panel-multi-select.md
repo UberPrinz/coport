@@ -53,7 +53,7 @@ MVP 由 **M1、M2（并行分片 M2a ‖ M2b）、M3** 共同构成。
 
 | 仓库／现有工作区 | 当前任务与责任 | 里程碑起始提交／功能分支／最终目标分支 | 对端／环境依赖 |
 |---|---|---|---|
-| `/Users/shenyue/orca/workspaces/coport-tabby/feat-file-panel-multi-select` | 先以 APFS CoW 补齐 worktree `node_modules`，完成 M1 接口契约冻结、多选引擎、面板交互与 L0 快测并提交 | 起点 `d5df4765` / 分支 `UberPrinz/feat-file-panel-multi-select` → 目标 `main` | 仅主机 Node 22+ / Yarn 1.22，零 GUI 弹窗 |
+| `<worktree>/feat-file-panel-multi-select` | 先以 APFS CoW 补齐 worktree `node_modules`，完成 M1 接口契约冻结、多选引擎、面板交互与 L0 快测并提交 | 起点 `d5df4765` / 分支 `UberPrinz/feat-file-panel-multi-select` → 目标 `main` | 仅主机 Node 22+ / Yarn 1.22，零 GUI 弹窗 |
 
 ## 当前进展与问题
 

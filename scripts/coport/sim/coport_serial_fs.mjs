@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes, createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -176,6 +176,126 @@ async function transfer () {
     await ipc('rmdir', { path: join(dir, 'tree') })
     await nav(base)
     await ipc('rmdir', { path: dir })
+}
+async function batch () {
+    assert.ok(board, 'batch scenario runs against the simulated serial board')
+    const dir = join(base, 'batch-serial')
+    await mkdir(join(dir, 'folder'), { recursive: true })
+    await mkdir(join(dir, 'target-dir'), { recursive: true })
+    await writeFile(join(dir, 'f1.log'), 'serial-one\n')
+    await writeFile(join(dir, 'f2.log'), 'serial-two\n')
+    await writeFile(join(dir, 'folder', 'inner.txt'), 'serial-inner\n')
+    await writeFile(join(dir, 'target-dir', 'survive.txt'), 'must-survive\n')
+    await symlink(join(dir, 'target-dir'), join(dir, 'link-dir'))
+
+    const dest = await mkdtemp(join(run, 'serial-batch-dest-'))
+    await writeFile(join(dest, 'f1.log'), 'LOCAL-EXISTING\n')
+
+    await nav(dir)
+    const outcome = await js(`(async () => {
+        const p = panel()
+        const appRoot = comp('app-root')
+        const check = name => {
+            const idx = p.filteredFileList.findIndex(x => x.name === name)
+            p.onCheckboxClick(p.filteredFileList[idx], idx, new MouseEvent('click', { bubbles: true, cancelable: true }))
+        }
+        check('f1.log')
+        check('f2.log')
+        check('folder')
+        check('link-dir')
+
+        // Filter prunes hidden item link-dir
+        p.showFilter = true
+        p.onFilterTextChange('f')
+        const afterFilter = p.getSelectedItems().map(x => x.name)
+        p.clearFilter()
+        check('link-dir')
+
+        // Strictly serial batch download into pre-seeded dest
+        const origPick = p.platform.pickDirectory
+        p.platform.pickDirectory = async () => ${JSON.stringify(dest)}
+        const transfersBefore = appRoot.activeTransfers.length
+        try {
+            await p.downloadSelectedItems()
+        } finally {
+            p.platform.pickDirectory = origPick
+        }
+        const transfersAdded = appRoot.activeTransfers.length - transfersBefore
+
+        // Batch delete with single confirm (default Cancel=1 -> confirm Delete=0)
+        const origBox = p.platform.showMessageBox
+        const dialogs = []
+        p.platform.showMessageBox = async opts => {
+            dialogs.push(opts)
+            return { response: 0 }
+        }
+        try {
+            await p.deleteSelectedItems()
+        } finally {
+            p.platform.showMessageBox = origBox
+        }
+        const remaining = p.fileList.map(x => x.name).sort()
+        const selectedAfter = p.getSelectedCount()
+        return { afterFilter, transfersAdded, dialogs, remaining, selectedAfter }
+    })()`, 90000)
+
+    assert.deepEqual(outcome.afterFilter, ['folder', 'f1.log', 'f2.log'])
+    assert.equal(outcome.transfersAdded, 1)
+    assert.equal(await readFile(join(dest, 'f1.log'), 'utf8'), 'LOCAL-EXISTING\n')
+    assert.equal(await readFile(join(dest, 'f1 (1).log'), 'utf8'), 'serial-one\n')
+    assert.equal(await readFile(join(dest, 'f2.log'), 'utf8'), 'serial-two\n')
+    assert.equal(await readFile(join(dest, 'folder', 'inner.txt'), 'utf8'), 'serial-inner\n')
+    assert.equal(await readFile(join(dest, 'link-dir', 'survive.txt'), 'utf8'), 'must-survive\n')
+    assert.equal(outcome.dialogs.length, 1)
+    assert.equal(outcome.dialogs[0].defaultId, 1)
+    assert.equal(outcome.dialogs[0].cancelId, 1)
+    assert.match(outcome.dialogs[0].detail ?? '', /without sending Ctrl-C/)
+    assert.deepEqual(outcome.remaining, ['target-dir'])
+    assert.equal(outcome.selectedAfter, 0)
+    assert.equal(await readFile(join(dir, 'target-dir', 'survive.txt'), 'utf8'), 'must-survive\n')
+
+    // Unified > 5 MiB pre-confirm on Serial: decline -> 0 pull IPC & 0 pickDirectory calls
+    await writeFile(join(dir, 'big1.bin'), Buffer.alloc(3 * 1024 * 1024))
+    await writeFile(join(dir, 'big2.bin'), Buffer.alloc(3 * 1024 * 1024))
+    await nav(dir)
+    const largeDeclined = await js(`(async () => {
+        const p = panel()
+        const ipc = require('electron').ipcRenderer
+        const origInvoke = ipc.invoke
+        let pulls = 0
+        ipc.invoke = function (ch, ...args) {
+            if (ch === 'coport-serial-fs:pull') pulls++
+            return origInvoke.call(this, ch, ...args)
+        }
+        const origPick = p.platform.pickDirectory
+        let picks = 0
+        p.platform.pickDirectory = async () => { picks++; return ${JSON.stringify(dest)} }
+        const origBox = p.platform.showMessageBox
+        const prompts = []
+        p.platform.showMessageBox = async opts => { prompts.push(opts); return { response: 1 } }
+        try {
+            const check = name => {
+                const idx = p.filteredFileList.findIndex(x => x.name === name)
+                p.onCheckboxClick(p.filteredFileList[idx], idx, new MouseEvent('click', { bubbles: true, cancelable: true }))
+            }
+            check('big1.bin')
+            check('big2.bin')
+            await p.downloadSelectedItems()
+            return { pulls, picks, prompts }
+        } finally {
+            ipc.invoke = origInvoke
+            p.platform.pickDirectory = origPick
+            p.platform.showMessageBox = origBox
+        }
+    })()`, 30000)
+    assert.equal(largeDeclined.prompts.length, 1)
+    assert.match(largeDeclined.prompts[0].message, /Download 2 items \(6\.00 MiB\) over serial\?/)
+    assert.equal(largeDeclined.picks, 0)
+    assert.equal(largeDeclined.pulls, 0)
+
+    await nav(base)
+    await rm(dir, { recursive: true, force: true })
+    await rm(dest, { recursive: true, force: true })
 }
 async function filter () {
     const dir = join(base, 'bulk')
@@ -672,7 +792,7 @@ try {
         assert.equal((await shell('mkdir ' + base + ' && echo created')).text, 'created')
         ownsRemote = true
     }
-    const scenarios = { browse, filter, transfer, bench, coexist, fallback, cancel, fault, probe, busy, degrade, disconnect, restart, 'deferred-input': deferred, 'env-intact': environment }
+    const scenarios = { browse, filter, transfer, batch, bench, coexist, fallback, cancel, fault, probe, busy, degrade, disconnect, restart, 'deferred-input': deferred, 'env-intact': environment }
     if (!values.scenario.split(',').includes('browse')) {
         if (board) await control('emit', { text: '\r\n# ' })
         await click('serial-files-toggle')

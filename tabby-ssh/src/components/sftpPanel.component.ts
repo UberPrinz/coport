@@ -25,6 +25,15 @@ import { FileBackend } from '../api/fileBackend'
 import { SFTPContextMenuItemProvider } from '../api'
 import { NgbModal, NgbModalRef } from '@ng-bootstrap/ng-bootstrap'
 import { SFTPCreateDirectoryModalComponent } from './sftpCreateDirectoryModal.component'
+import { SFTPDeleteModalComponent } from './sftpDeleteModal.component'
+import {
+    BatchDeleteResult,
+    buildBatchDeleteConfirm,
+    formatBatchDeleteSummary,
+    formatBatchDownloadSummary,
+    resolveBatchDownloadConcurrency,
+    runBatchDownload,
+} from '../utils/filePanelBatch'
 import {
     createDefaultFilePanelStateClient,
     FilePanelStateClient,
@@ -940,19 +949,151 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         void this.showContextMenu(item, event)
     }
 
-    // Wired to batch download/delete orchestrators in M3.
     async downloadSelectedItems (
-        _backend: FileBackend | null = this.backend,
-        _epoch = this._sessionEpoch,
+        backend: FileBackend | null = this.backend,
+        epoch = this._sessionEpoch,
     ): Promise<void> {
-        return undefined
+        if (!backend || !this.isSessionActive(epoch, backend)) {
+            return
+        }
+        const items = this.getSelectedItems()
+        if (items.length === 0) {
+            return
+        }
+        const batchId = Math.random().toString(16).slice(2, 10)
+        const startedAt = Date.now()
+        const batchLabel = items.length === 1 ? items[0].name : `${items.length} items`
+        const hasDirsOrSymlinks = items.some(item => item.isDirectory || item.isSymlink)
+        const knownBytes = items.reduce(
+            (sum, item) => sum + (!item.isDirectory && !item.isSymlink && Number.isFinite(item.size) && item.size > 0 ? item.size : 0),
+            0,
+        )
+        try {
+            let preConfirmed = false
+            if (!hasDirsOrSymlinks && backend.confirmLargeTransfer && knownBytes > 0) {
+                const confirmed = await backend.confirmLargeTransfer('download', batchLabel, knownBytes, { itemCount: items.length })
+                if (!confirmed || !this.isSessionActive(epoch, backend)) {
+                    return
+                }
+                preConfirmed = true
+            }
+            const transfer = await this.platform.startDownloadBatch(
+                batchLabel,
+                knownBytes,
+                () => this.isSessionActive(epoch, backend),
+            )
+            if (!transfer) {
+                return
+            }
+            if (!this.isSessionActive(epoch, backend)) {
+                transfer.cancel()
+                transfer.close()
+                return
+            }
+            console.info('[coport-file-batch]', {
+                batchId,
+                op: 'download',
+                phase: 'start',
+                selectedCount: items.length,
+                knownBytes,
+                concurrency: resolveBatchDownloadConcurrency(backend),
+            })
+            const result = await runBatchDownload(items, transfer, backend, {
+                isActive: () => this.isSessionActive(epoch, backend),
+                batchLabel,
+                preConfirmedLargeTransfer: preConfirmed,
+            })
+            console.info('[coport-file-batch]', {
+                batchId,
+                op: 'download',
+                phase: 'end',
+                succeeded: result.succeededCount,
+                totalFiles: result.totalFiles,
+                failed: result.failed.length,
+                cancelled: result.cancelled,
+                aborted: result.aborted,
+                durationMs: Date.now() - startedAt,
+            })
+            if (!this.isSessionActive(epoch, backend)) {
+                return
+            }
+            const summary = formatBatchDownloadSummary(result)
+            if (summary.level === 'error') {
+                this.notifications.error(summary.message)
+            } else if (summary.level === 'notice') {
+                this.notifications.notice(summary.message)
+            }
+        } catch (error) {
+            if (this.isSessionActive(epoch, backend)) {
+                this.notifications.error(`Failed to download selected items: ${extractErrorMessage(error)}`)
+            }
+        }
     }
 
     async deleteSelectedItems (
-        _backend: FileBackend | null = this.backend,
-        _epoch = this._sessionEpoch,
+        backend: FileBackend | null = this.backend,
+        epoch = this._sessionEpoch,
     ): Promise<void> {
-        return undefined
+        if (!backend || !this.isSessionActive(epoch, backend)) {
+            return
+        }
+        const items = this.getSelectedItems()
+        if (items.length === 0) {
+            return
+        }
+        const batchId = Math.random().toString(16).slice(2, 10)
+        const startedAt = Date.now()
+        const targetDir = this.path
+        const request = this.navigation
+        const hasDirectories = items.some(item => item.isDirectory && !item.isSymlink)
+        const confirmOptions = buildBatchDeleteConfirm(items, targetDir, {
+            isSerial: Boolean(backend.sequentialFolderDownload),
+        })
+        const confirm = await this.platform.showMessageBox(confirmOptions)
+        if (confirm.response !== 0) {
+            return
+        }
+        if (!this.isSessionActive(epoch, backend) || request !== this.navigation || this.path !== targetDir) {
+            return
+        }
+        console.info('[coport-file-batch]', {
+            batchId,
+            op: 'delete',
+            phase: 'start',
+            selectedCount: items.length,
+            hasDirectories,
+        })
+        const modal = this.ngbModal.open(SFTPDeleteModalComponent, { backdrop: 'static' })
+        this.registerModal(modal)
+        modal.componentInstance.items = items
+        modal.componentInstance.sftp = backend
+        modal.componentInstance.shouldContinue = () => this.isSessionActive(epoch, backend)
+        const result = await modal.result.catch(() => null) as BatchDeleteResult | null
+        console.info('[coport-file-batch]', {
+            batchId,
+            op: 'delete',
+            phase: 'end',
+            deleted: result?.deletedCount ?? 0,
+            failed: result?.failed.length ?? 0,
+            aborted: result?.aborted ?? false,
+            cancelled: result?.cancelled ?? false,
+            durationMs: Date.now() - startedAt,
+        })
+        if (!this.isSessionActive(epoch, backend)) {
+            return
+        }
+        this.clearSelection()
+        if (result) {
+            const summary = formatBatchDeleteSummary(result)
+            if (summary.level === 'error') {
+                this.notifications.error(summary.message)
+            } else {
+                this.notifications.notice(summary.message)
+            }
+        }
+        if (!result?.aborted && request === this.navigation && this.path === targetDir) {
+            await this.navigate(targetDir)
+        }
     }
 
     async downloadItem (

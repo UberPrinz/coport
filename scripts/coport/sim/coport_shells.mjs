@@ -3515,6 +3515,143 @@ try {
     assert.equal(await evalJs("cpComponent('coport-adb-tab sftp-panel').path"), '/')
     await evalJs("cpComponent('coport-adb-tab sftp-panel').sftp.unlink('/sdcard/dropped.txt')")
     const sshPanel = await exercisePanel('ssh-tab', 'SFTP', sshRoot, 'seed.txt', 'ssh fixture\n')
+
+    async function exerciseMultiSelectBatch (tabSelector, remoteDir, remoteFsDir, label) {
+        await mkdir(join(remoteFsDir, 'sub'), { recursive: true })
+        await mkdir(join(remoteFsDir, 'sym-target'), { recursive: true })
+        await writeFile(join(remoteFsDir, 'a.log'), `${label}-alpha\n`)
+        await writeFile(join(remoteFsDir, 'b.log'), `${label}-beta\n`)
+        await writeFile(join(remoteFsDir, 'keep.txt'), `${label}-keep\n`)
+        await writeFile(join(remoteFsDir, 'sub', 'nested.log'), `${label}-nested\n`)
+        await writeFile(join(remoteFsDir, 'sym-target', 'must-keep.txt'), `${label}-safe\n`)
+        await symlink('sym-target', join(remoteFsDir, 'sym-link'))
+
+        const destDir = await mkdtemp(join(run, `batch-dest-${label}-`))
+        await writeFile(join(destDir, 'a.log'), 'EXISTING-LOCAL-FILE\n')
+        await mkdir(join(destDir, 'sub'), { recursive: true })
+        await writeFile(join(destDir, 'sub', 'existing.txt'), 'EXISTING-LOCAL-DIR\n')
+
+        const result = await evalJs(`(async () => {
+            const panel = cpComponent(${JSON.stringify(tabSelector + ' sftp-panel')})
+            const appRoot = cpComponent('app-root')
+            await panel.navigate(${JSON.stringify(remoteDir)})
+            panel.cdr.detectChanges()
+
+            // 1. Cmd+A selects all visible entries, filter '.log' prunes hidden items immediately
+            const panelEl = document.querySelector(${JSON.stringify(tabSelector + ' sftp-panel')})
+            panelEl.focus()
+            panelEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true, cancelable: true }))
+            const countAfterSelectAll = panel.getSelectedCount()
+            panel.showFilter = true
+            panel.onFilterTextChange('.log')
+            const selectedAfterFilter = panel.getSelectedItems().map(x => x.name)
+            panel.clearFilter()
+            const selectedAfterClearFilter = panel.getSelectedItems().map(x => x.name)
+
+            // 2. Also select sub and sym-link via checkbox click
+            const clickCheck = name => {
+                const idx = panel.filteredFileList.findIndex(x => x.name === name)
+                panel.onCheckboxClick(panel.filteredFileList[idx], idx, new MouseEvent('click', { bubbles: true, cancelable: true }))
+            }
+            clickCheck('sub')
+            clickCheck('sym-link')
+            panel.cdr.detectChanges()
+            const hasSelectionBar = Boolean(panelEl.querySelector('[data-testid="selection-bar"]'))
+            const batchMenuLabels = (await panel.buildContextMenu(panel.filteredFileList.find(x => x.name === 'a.log'))).map(m => m.label)
+
+            // 3. Batch download into pre-seeded destDir with stubbed pickDirectory (zero native dialog)
+            const origPick = panel.platform.pickDirectory
+            let pickCalls = 0
+            panel.platform.pickDirectory = async () => { pickCalls++; return ${JSON.stringify(destDir)} }
+            const transfersBefore = appRoot.activeTransfers.length
+            try {
+                await panel.downloadSelectedItems()
+            } finally {
+                panel.platform.pickDirectory = origPick
+            }
+            const transfersAdded = appRoot.activeTransfers.length - transfersBefore
+            const lastTransfer = appRoot.activeTransfers[appRoot.activeTransfers.length - 1]
+            const transferComplete = Boolean(lastTransfer?.isComplete())
+            const revealPath = lastTransfer?.getRevealPath?.() ?? lastTransfer?.filePath ?? ''
+
+            // 4. Batch delete: verify single confirm default Cancel=1, decline -> 0 deleted; then confirm -> deleted
+            const origBox = panel.platform.showMessageBox
+            const confirmDialogs = []
+            let nextResp = 1
+            panel.platform.showMessageBox = async opts => {
+                confirmDialogs.push(opts)
+                return { response: nextResp }
+            }
+            let countAfterCancel = -1
+            let remainingAfterConfirm = []
+            let selectedAfterConfirm = -1
+            try {
+                await panel.deleteSelectedItems()
+                countAfterCancel = panel.fileList.length
+                nextResp = 0
+                await panel.deleteSelectedItems()
+                remainingAfterConfirm = panel.fileList.map(x => x.name).sort()
+                selectedAfterConfirm = panel.getSelectedCount()
+            } finally {
+                panel.platform.showMessageBox = origBox
+            }
+
+            return {
+                countAfterSelectAll,
+                selectedAfterFilter,
+                selectedAfterClearFilter,
+                hasSelectionBar,
+                batchMenuLabels,
+                pickCalls,
+                transfersAdded,
+                transferComplete,
+                revealPath,
+                confirmDialogs,
+                countAfterCancel,
+                remainingAfterConfirm,
+                selectedAfterConfirm,
+            }
+        })()`, 25000)
+
+        assert.equal(result.countAfterSelectAll, 6, label)
+        assert.deepEqual(result.selectedAfterFilter, ['a.log', 'b.log'], label)
+        assert.deepEqual(result.selectedAfterClearFilter, ['a.log', 'b.log'], label)
+        assert.equal(result.hasSelectionBar, true, label)
+        assert.ok(result.batchMenuLabels.includes('Download 4 items'), label)
+        assert.ok(result.batchMenuLabels.includes('Delete 4 items'), label)
+        assert.equal(result.pickCalls, 1, label)
+        assert.equal(result.transfersAdded, 1, label)
+        assert.equal(result.transferComplete, true, label)
+        assert.ok(result.revealPath.startsWith(destDir), `${label}: revealPath=${result.revealPath}`)
+
+        // Verify local anti-overwrite rename & zero leftover temp files
+        assert.equal(await readFile(join(destDir, 'a.log'), 'utf8'), 'EXISTING-LOCAL-FILE\n', label)
+        assert.equal(await readFile(join(destDir, 'a (1).log'), 'utf8'), `${label}-alpha\n`, label)
+        assert.equal(await readFile(join(destDir, 'b.log'), 'utf8'), `${label}-beta\n`, label)
+        assert.equal(await readFile(join(destDir, 'sub', 'existing.txt'), 'utf8'), 'EXISTING-LOCAL-DIR\n', label)
+        assert.equal(await readFile(join(destDir, 'sub (1)', 'nested.log'), 'utf8'), `${label}-nested\n`, label)
+        assert.equal(await readFile(join(destDir, 'sym-link', 'must-keep.txt'), 'utf8'), `${label}-safe\n`, label)
+        assert.equal((await readdir(destDir)).some(n => n.startsWith('.coport-download-')), false, label)
+
+        // Verify batch delete confirmation & symlink target safety
+        assert.equal(result.confirmDialogs.length, 2, label)
+        assert.equal(result.confirmDialogs[0].defaultId, 1, label)
+        assert.equal(result.confirmDialogs[0].cancelId, 1, label)
+        assert.match(result.confirmDialogs[0].message, /4 selected items/, label)
+        assert.match(result.confirmDialogs[0].message, /1 directory/, label)
+        assert.equal(result.countAfterCancel, 6, label)
+        assert.deepEqual(result.remainingAfterConfirm, ['keep.txt', 'sym-target'], label)
+        assert.equal(result.selectedAfterConfirm, 0, label)
+        assert.equal(await readFile(join(remoteFsDir, 'sym-target', 'must-keep.txt'), 'utf8'), `${label}-safe\n`, label)
+
+        await rm(remoteFsDir, { recursive: true, force: true })
+        await rm(destDir, { recursive: true, force: true })
+        return { label, transfersAdded: result.transfersAdded, deleted: 4, symlinkTargetPreserved: true }
+    }
+
+    const sshBatch = await exerciseMultiSelectBatch('ssh-tab', join(sshRoot, 'batch-e2e'), join(sshRoot, 'batch-e2e'), 'ssh')
+    const adbBatch = await exerciseMultiSelectBatch('coport-adb-tab', '/sdcard/batch-e2e', join(android, 'batch-e2e'), 'adb')
+    await evalJs("cpComponent('coport-adb-tab sftp-panel').navigate('/sdcard')")
     await writeFile(join(adbRoot, 'state.json'), JSON.stringify({ devices: [['two', 'device'], ['one', 'device']] }))
     assert.equal((await tool('exec', { command: 'printf recent-device' })).output, 'recent-device')
     const calls = (await readFile(join(adbRoot, 'calls.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse)
@@ -3591,6 +3728,8 @@ try {
         adbPanel,
         adbOverwriteModes: [adbRestrictedMode.toString(8), adbPreservedMode.toString(8)],
         sshPanel,
+        sshBatch,
+        adbBatch,
         recentADB: 'one',
         advanced,
         atomicDownloadOnWindowClose: true,

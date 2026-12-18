@@ -44,7 +44,13 @@ registerHooks({
                 source: `
                     export { FileTransfer, FileDownload, DirectoryDownload, FileUpload, DirectoryUpload, PlatformService } from ${JSON.stringify(platformModuleUrl)}
                     export { COPORT_LINKS } from ${JSON.stringify(coportLinksModuleUrl)}
-                    export class BaseComponent {}
+                    export const Platform = { macOS: 'macOS', Windows: 'Windows', Linux: 'Linux', Web: 'Web' }
+                    export class HostAppService {}
+                    export class TranslateService {}
+                    export class NotificationsService {}
+                    export class BaseComponent {
+                        constructor () { this.destroyed$ = { subscribe: () => undefined } }
+                    }
                     export class SubscriptionContainer {
                         constructor () { this.subscriptions = [] }
                         addSubscription (s) { this.subscriptions.push(s) }
@@ -61,6 +67,7 @@ registerHooks({
                 source: `
                     const noopDecorator = () => () => undefined
                     export const Component = noopDecorator
+                    export const Injectable = noopDecorator
                     export const HostBinding = noopDecorator
                     export const HostListener = noopDecorator
                     export const Inject = noopDecorator
@@ -90,6 +97,8 @@ registerHooks({
 })
 
 const { SFTPPanelComponent } = await import('../src/components/sftpPanel.component.ts')
+const { CommonSFTPContextMenu } = await import('../src/sftpContextMenu.ts')
+const { SFTPDeleteModalComponent } = await import('../src/components/sftpDeleteModal.component.ts')
 
 function makeEntry (
     dir: string,
@@ -420,6 +429,156 @@ describe('SFTPPanelComponent multi-select interactions (M1)', () => {
         assert.equal(panel.showFilter, false)
         assert.equal(panel.filterText, '')
         assert.equal(closedEmitted, false)
+
+        panel.ngOnDestroy()
+    })
+
+    it('switches context menu between multi-select batch actions and single-item menu without breaking deleteItem', async () => {
+        const { panel } = await createMountedPanel({
+            '/logs': [
+                makeEntry('/logs', 'a.log', { size: 10 }),
+                makeEntry('/logs', 'b.log', { size: 20 }),
+                makeEntry('/logs', 'c.log', { size: 30 }),
+            ],
+        })
+        const menuProvider = new CommonSFTPContextMenu(
+            panel.platform,
+            {} as any,
+            {
+                instant: (tpl: string, params?: Record<string, unknown>) =>
+                    tpl.replace(/\{(\w+)\}/g, (_, key) => String(params?.[key] ?? '')),
+            } as any,
+            { platform: 'macOS' } as any,
+        )
+
+        // Select a.log and b.log; c.log remains unselected
+        panel.onCheckboxClick(panel.filteredFileList[0], 0, makeMouseEvent())
+        panel.onCheckboxClick(panel.filteredFileList[1], 1, makeMouseEvent())
+
+        // Right-clicking selected a.log returns batch actions
+        const multiItems = await menuProvider.getItems(panel.filteredFileList[0], panel)
+        assert.deepEqual(
+            multiItems.map(m => m.label),
+            ['Download 2 items', 'Delete 2 items', 'Clear selection'],
+        )
+
+        // Right-clicking unselected c.log keeps single-item menu
+        const singleItems = await menuProvider.getItems(panel.filteredFileList[2], panel)
+        assert.deepEqual(
+            singleItems.map(m => m.label),
+            ['Create directory', 'Download', 'Delete'],
+        )
+        assert.equal(typeof menuProvider.deleteItem, 'function')
+
+        panel.ngOnDestroy()
+    })
+
+    it('guards Serial pre-confirm before startDownloadBatch and guards batch delete against cancel or navigation during confirm', async () => {
+        const unlinked: string[] = []
+        const notices: string[] = []
+        const errors: string[] = []
+        let startBatchCalls = 0
+        let confirmCalls = 0
+        const dirs: Record<string, SFTPFile[]> = {
+            '/logs': [
+                makeEntry('/logs', 'big1.bin', { size: 4 * 1024 * 1024 }),
+                makeEntry('/logs', 'big2.bin', { size: 4 * 1024 * 1024 }),
+            ],
+            '/other': [],
+        }
+
+        const backend: FileBackend = {
+            sequentialFolderDownload: true,
+            normalizePath: p => p,
+            confirmLargeTransfer: async () => {
+                confirmCalls++
+                return false
+            },
+            readdir: async p => dirs[p] ?? [],
+            stat: async () => { throw new Error('unused') },
+            readlink: async () => '',
+            mkdir: async () => undefined,
+            rmdir: async () => undefined,
+            unlink: async p => {
+                unlinked.push(p)
+                dirs['/logs'] = dirs['/logs'].filter(item => item.fullPath !== p)
+            },
+            upload: async () => undefined,
+            download: async () => undefined,
+        }
+
+        let nextBoxResponse = 1
+        let onShowBox: (() => Promise<void> | void) | null = null
+        const panel = new SFTPPanelComponent(
+            {
+                hasOpenModals: () => false,
+                open: (comp: unknown) => {
+                    assert.equal(comp, SFTPDeleteModalComponent)
+                    let resolveResult!: (v: unknown) => void
+                    const result = new Promise(resolve => { resolveResult = resolve })
+                    const instance = new SFTPDeleteModalComponent(
+                        {
+                            close: (v: unknown) => resolveResult(v),
+                            dismiss: () => resolveResult(null),
+                        } as any,
+                        { error: (m: string) => errors.push(m) } as any,
+                    )
+                    queueMicrotask(() => { void instance.ngOnInit() })
+                    return { componentInstance: instance, result, dismiss: () => resolveResult(null) }
+                },
+            } as any,
+            {
+                notice: (m: string) => notices.push(m),
+                error: (m: string) => errors.push(m),
+            } as any,
+            {
+                startDownloadBatch: async () => {
+                    startBatchCalls++
+                    return null
+                },
+                showMessageBox: async () => {
+                    await onShowBox?.()
+                    return { response: nextBoxResponse }
+                },
+                popupContextMenu: () => undefined,
+            } as any,
+            { nativeElement: { focus: () => undefined, contains: () => false, querySelector: () => null } } as any,
+            { detectChanges: () => undefined, markForCheck: () => undefined } as any,
+            [],
+        )
+        panel.session = { openSFTP: async () => backend }
+        panel.defaultPath = '/logs'
+        await panel.ngOnInit()
+
+        // 1. Plain files totaling 8 MiB on Serial: declined confirm -> 0 startDownloadBatch calls
+        panel.selectAllVisibleItems()
+        await panel.downloadSelectedItems()
+        assert.equal(confirmCalls, 1)
+        assert.equal(startBatchCalls, 0)
+
+        // 2. Batch delete declined (default Cancel = 1) -> 0 unlink calls
+        nextBoxResponse = 1
+        await panel.deleteSelectedItems()
+        assert.equal(unlinked.length, 0)
+        assert.equal(panel.getSelectedCount(), 2)
+
+        // 3. Navigating away while delete confirm dialog is open -> 0 unlink calls even if user clicks Delete
+        nextBoxResponse = 0
+        onShowBox = async () => { await panel.navigate('/other') }
+        await panel.deleteSelectedItems()
+        assert.equal(unlinked.length, 0)
+        onShowBox = null
+
+        // 4. Confirm delete in active directory -> deletes serially, clears selection, refreshes list, notices
+        await panel.navigate('/logs')
+        panel.selectAllVisibleItems()
+        nextBoxResponse = 0
+        await panel.deleteSelectedItems()
+        assert.deepEqual(unlinked, ['/logs/big1.bin', '/logs/big2.bin'])
+        assert.equal(panel.getSelectedCount(), 0)
+        assert.equal(panel.fileList?.length, 0)
+        assert.equal(notices.some(m => /Deleted 2 items/.test(m)), true)
+        assert.equal(errors.length, 0)
 
         panel.ngOnDestroy()
     })

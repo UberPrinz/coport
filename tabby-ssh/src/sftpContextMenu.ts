@@ -25,6 +25,37 @@ export class CommonSFTPContextMenu extends SFTPContextMenuItemProvider {
     async getItems (item: SFTPFile, panel: SFTPPanelComponent): Promise<MenuItemOptions[]> {
         const backend = panel.sftp
         const epoch = panel.sessionEpoch
+
+        if (panel.isItemSelected(item) && panel.getSelectedCount() > 1) {
+            const count = panel.getSelectedCount()
+            const batchItems: MenuItemOptions[] = []
+            if (this.hostApp.platform !== Platform.Web) {
+                batchItems.push({
+                    click: () => {
+                        if (!panel.isSessionActive(epoch, backend)) {
+                            return
+                        }
+                        return panel.downloadSelectedItems(backend, epoch)
+                    },
+                    label: this.translate.instant('Download {count} items', { count }),
+                })
+            }
+            batchItems.push({
+                click: () => {
+                    if (!panel.isSessionActive(epoch, backend)) {
+                        return
+                    }
+                    return panel.deleteSelectedItems(backend, epoch)
+                },
+                label: this.translate.instant('Delete {count} items', { count }),
+            })
+            batchItems.push({
+                click: () => panel.clearSelection(),
+                label: this.translate.instant('Clear selection'),
+            })
+            return batchItems
+        }
+
         const items: MenuItemOptions[] = [
             {
                 click: async () => {
