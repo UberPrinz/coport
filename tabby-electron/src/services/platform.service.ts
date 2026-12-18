@@ -14,6 +14,13 @@ import { ShellIntegrationService } from './shellIntegration.service'
 import { ElectronHostAppService } from './hostApp.service'
 import { configPath } from '../../../app/lib/config'
 import { resolveAtomicDownloadMode } from '../../../app/lib/coport/downloadMode'
+import {
+    allocateUniqueFilePath,
+    commitFileWithoutOverwrite,
+    createUniqueDirectory,
+    resolveInsideBase,
+} from '../utils/downloadDestination'
+export { resolveInsideBase }
 const fontManager = require('fontmanager-redux') // eslint-disable-line
 
 /* eslint-disable block-scoped-var */
@@ -24,19 +31,6 @@ try {
     // eslint-disable-next-line no-var
     var wnr = require('windows-native-registry')
 } catch { }
-
-/**
- * Resolve `relativePath` against `basePath` and ensure the result stays inside `basePath`.
- */
-export function resolveInsideBase (basePath: string, relativePath: string): string {
-    const base = path.resolve(basePath)
-    const target = path.resolve(base, relativePath)
-    const rel = path.relative(base, target)
-    if (rel !== '' && (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel))) {
-        throw new Error(`Refusing access outside the target directory: ${relativePath}`)
-    }
-    return target
-}
 
 @Injectable({ providedIn: 'root' })
 export class ElectronPlatformService extends PlatformService {
@@ -419,6 +413,39 @@ export class ElectronPlatformService extends PlatformService {
         return transfer
     }
 
+    async startDownloadBatch (
+        name: string,
+        estimatedSize?: number,
+        canOpen?: () => boolean,
+    ): Promise<DirectoryDownload|null> {
+        const selectedFolder = await this.pickDirectory(
+            this.translate.instant('Select destination folder for {name}', { name }),
+            this.translate.instant('Download here'),
+        )
+        if (!selectedFolder) {
+            return null
+        }
+        if (canOpen && !canOpen()) {
+            return null
+        }
+        const transfer = new ElectronDirectoryDownload(
+            selectedFolder,
+            name,
+            estimatedSize ?? 0,
+            this.electron,
+            this.zone,
+            canOpen,
+            { isBatch: true },
+        )
+        await wrapPromise(this.zone, transfer.open())
+        if (canOpen && !canOpen()) {
+            transfer.cancel()
+            return null
+        }
+        this.fileTransferStarted.next(transfer)
+        return transfer
+    }
+
     _registerFileTransfer (transfer: FileTransfer): void {
         this.fileTransferStarted.next(transfer)
     }
@@ -540,11 +567,22 @@ class ElectronFileDownload extends FileDownload {
         private atomic = false,
         private canCommit?: () => boolean,
         private preserveExistingMode = false,
+        private options?: {
+            autoRename?: boolean
+            reservedPaths?: Set<string>
+            onProgress?: (bytes: number) => void
+            onCommitted?: (finalPath: string) => void
+            onClosed?: () => void
+        },
     ) {
         super()
         this.powerSaveBlocker = electron.powerSaveBlocker.start('prevent-app-suspension')
         this.setTotalSize(size)
         this.setPendingCommit(atomic)
+    }
+
+    getRevealPath (): string | null {
+        return this.filePath
     }
 
     private async reserveTemporary (): Promise<{ id?: string, path: string }> {
@@ -592,7 +630,8 @@ class ElectronFileDownload extends FileDownload {
                 }
                 this.file = await fs.open(this.temporary.path, 'r+')
             } else {
-                this.file = await fs.open(this.filePath, 'w', this.mode ?? 0o666)
+                const openFlag = this.options?.autoRename ? 'wx' : 'w'
+                this.file = await fs.open(this.filePath, openFlag, this.mode ?? 0o666)
             }
             if (this.closed || this.isCancelled() || (this.canCommit && !this.canCommit())) {
                 throw new Error('Download cancelled')
@@ -617,6 +656,7 @@ class ElectronFileDownload extends FileDownload {
         while (pos < buffer.length) {
             const result = await this.file!.write(buffer, pos, buffer.length - pos, null)
             this.increaseProgress(result.bytesWritten)
+            this.options?.onProgress?.(result.bytesWritten)
             pos += result.bytesWritten
         }
         if (this.getCompletedBytes() >= this.getSize()) {
@@ -642,14 +682,16 @@ class ElectronFileDownload extends FileDownload {
                 throw new Error('Download cancelled')
             }
             let existingMode: number | undefined = undefined
-            try {
-                existingMode = (await fs.stat(this.filePath)).mode
-            } catch (error) {
-                const isNotFound = typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
-                if (!isNotFound) {
-                    this.close()
-                    await this.waitForClose()
-                    throw error
+            if (!this.options?.autoRename) {
+                try {
+                    existingMode = (await fs.stat(this.filePath)).mode
+                } catch (error) {
+                    const isNotFound = typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
+                    if (!isNotFound) {
+                        this.close()
+                        await this.waitForClose()
+                        throw error
+                    }
                 }
             }
             const targetMode = resolveAtomicDownloadMode(this.mode, process.umask(), existingMode, this.preserveExistingMode)
@@ -677,7 +719,11 @@ class ElectronFileDownload extends FileDownload {
             }
             this.setCommitting(true)
             try {
-                await fs.rename(tempPath, this.filePath)
+                if (this.options?.autoRename) {
+                    this.filePath = await commitFileWithoutOverwrite(tempPath, this.filePath, this.options.reservedPaths)
+                } else {
+                    await fs.rename(tempPath, this.filePath)
+                }
             } catch (error) {
                 const cancelRequested = this.consumeCancelRequestedDuringCommit()
                 this.setCommitting(false)
@@ -689,6 +735,7 @@ class ElectronFileDownload extends FileDownload {
                 await this.waitForClose()
                 throw error
             }
+            this.options?.onCommitted?.(this.filePath)
             await super.completeDownload()
             await this.waitForClose()
             return
@@ -697,6 +744,7 @@ class ElectronFileDownload extends FileDownload {
             await this.waitForClose()
             throw new Error('Download cancelled')
         }
+        this.options?.onCommitted?.(this.filePath)
         await super.completeDownload()
     }
 
@@ -710,6 +758,7 @@ class ElectronFileDownload extends FileDownload {
         }
         this.closed = true
         this.electron.powerSaveBlocker.stop(this.powerSaveBlocker)
+        this.options?.onClosed?.()
         this.cleanupPromise = this.closeHandle()
             .finally(() => this.releaseTemporary())
             .catch(console.error)
@@ -719,6 +768,10 @@ class ElectronFileDownload extends FileDownload {
 class ElectronDirectoryDownload extends DirectoryDownload {
     private powerSaveBlocker = 0
     private closed = false
+    private activeChildren = new Set<ElectronFileDownload>()
+    private reservedPaths = new Set<string>()
+    private firstCommittedPath: string | null = null
+    private isBatch = false
 
     constructor (
         private basePath: string,
@@ -727,10 +780,41 @@ class ElectronDirectoryDownload extends DirectoryDownload {
         private electron: ElectronService,
         private zone: NgZone,
         private canCommit?: () => boolean,
+        options?: { isBatch?: boolean },
     ) {
         super()
+        this.isBatch = Boolean(options?.isBatch)
         this.powerSaveBlocker = electron.powerSaveBlocker.start('prevent-app-suspension')
         this.setTotalSize(estimatedSize)
+        this.setPendingCommit(true)
+    }
+
+    get filePath (): string {
+        return this.getRevealPath()
+    }
+
+    getRevealPath (): string {
+        if (this.isBatch && this.firstCommittedPath) {
+            return this.firstCommittedPath
+        }
+        return this.basePath
+    }
+
+    setCompleted (completed: boolean): void {
+        if (completed) {
+            this.setPendingCommit(false)
+        }
+        super.setCompleted(completed)
+    }
+
+    cancel (): void {
+        super.cancel()
+        for (const child of [...this.activeChildren]) {
+            if (!child.isCancelled() && !child.isComplete()) {
+                child.cancel()
+            }
+        }
+        this.activeChildren.clear()
     }
 
     async open (): Promise<void> {
@@ -750,6 +834,14 @@ class ElectronDirectoryDownload extends DirectoryDownload {
         await fs.mkdir(fullPath, { recursive: true })
     }
 
+    async createUniqueDirectory (relativePath: string): Promise<string> {
+        const created = await createUniqueDirectory(this.basePath, relativePath, this.reservedPaths)
+        if (!this.firstCommittedPath) {
+            this.firstCommittedPath = created.fullPath
+        }
+        return created.relativePath
+    }
+
     async createFile (
         relativePath: string,
         mode: number | undefined,
@@ -759,10 +851,65 @@ class ElectronDirectoryDownload extends DirectoryDownload {
     ): Promise<FileDownload> {
         const fullPath = resolveInsideBase(this.basePath, relativePath)
         await fs.mkdir(path.dirname(fullPath), { recursive: true })
+        return this.openChildFile(fullPath, mode, size, atomic, preserveExistingMode, false)
+    }
 
-        const fileDownload = new ElectronFileDownload(fullPath, mode, size, this.electron, atomic, this.canCommit, preserveExistingMode)
-        await wrapPromise(this.zone, fileDownload.open())
-        return fileDownload
+    async createUniqueFile (
+        relativePath: string,
+        mode: number | undefined,
+        size: number,
+        atomic = false,
+        preserveExistingMode = false,
+    ): Promise<{ relativePath: string, transfer: FileDownload }> {
+        const allocated = await allocateUniqueFilePath(this.basePath, relativePath, this.reservedPaths)
+        await fs.mkdir(path.dirname(allocated.fullPath), { recursive: true })
+        const transfer = await this.openChildFile(allocated.fullPath, mode, size, atomic, preserveExistingMode, true)
+        return { relativePath: allocated.relativePath, transfer }
+    }
+
+    private async openChildFile (
+        fullPath: string,
+        mode: number | undefined,
+        size: number,
+        atomic: boolean,
+        preserveExistingMode: boolean,
+        autoRename: boolean,
+    ): Promise<FileDownload> {
+        const canCommitChild = () => !this.isCancelled() && (!this.canCommit || this.canCommit())
+        const fileDownload = new ElectronFileDownload(
+            fullPath,
+            mode,
+            size,
+            this.electron,
+            atomic,
+            canCommitChild,
+            preserveExistingMode,
+            {
+                autoRename,
+                reservedPaths: autoRename ? this.reservedPaths : undefined,
+                onProgress: bytes => this.increaseProgress(bytes),
+                onCommitted: committedPath => {
+                    if (!this.firstCommittedPath) {
+                        this.firstCommittedPath = committedPath
+                    }
+                },
+                onClosed: () => {
+                    this.activeChildren.delete(fileDownload)
+                },
+            },
+        )
+        this.activeChildren.add(fileDownload)
+        try {
+            await wrapPromise(this.zone, fileDownload.open())
+            if (this.isCancelled()) {
+                fileDownload.cancel()
+                throw new Error('Download cancelled')
+            }
+            return fileDownload
+        } catch (error) {
+            this.activeChildren.delete(fileDownload)
+            throw error
+        }
     }
 
     close (): void {
@@ -771,5 +918,13 @@ class ElectronDirectoryDownload extends DirectoryDownload {
         }
         this.closed = true
         this.electron.powerSaveBlocker.stop(this.powerSaveBlocker)
+        if (this.isCancelled()) {
+            for (const child of [...this.activeChildren]) {
+                if (!child.isCancelled() && !child.isComplete()) {
+                    child.cancel()
+                }
+            }
+            this.activeChildren.clear()
+        }
     }
 }
