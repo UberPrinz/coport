@@ -1,7 +1,7 @@
 import { Component, Input, Output, EventEmitter, HostBinding } from '@angular/core'
 import { TranslateService } from '@ngx-translate/core'
 import { ConfigService } from '../services/config.service'
-import { FileDownload, FileTransfer, PlatformService } from '../api/platform'
+import { DirectoryDownload, FileDownload, FileTransfer, PlatformService } from '../api/platform'
 
 /** @hidden */
 @Component({
@@ -23,15 +23,19 @@ export class TransfersMenuComponent {
     ) { }
 
     isDownload (transfer: FileTransfer): boolean {
-        return transfer instanceof FileDownload
+        return transfer instanceof FileDownload || transfer instanceof DirectoryDownload
     }
 
     getProgress (transfer: FileTransfer): number {
-        return Math.round(100 * transfer.getCompletedBytes() / transfer.getSize())
+        const size = transfer.getSize()
+        if (!Number.isFinite(size) || size <= 0) {
+            return transfer.isComplete() ? 100 : 0
+        }
+        return Math.max(0, Math.min(100, Math.round(100 * transfer.getCompletedBytes() / size)))
     }
 
     showTransfer (transfer: FileTransfer): void {
-        const fp = transfer['filePath']
+        const fp = transfer.getRevealPath?.() ?? transfer['filePath']
         if (fp) {
             this.platform.showItemInFolder(fp)
         }

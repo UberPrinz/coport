@@ -97,6 +97,18 @@
         i.fas.fa-filter.me-1
         div(translate) Filter
 
+    button.btn.btn-link.btn-sm.flex-shrink-0.d-flex.select-mode-toggle(
+        type='button',
+        data-testid='select-mode-toggle',
+        [class.active]='selectMode',
+        [attr.aria-pressed]='selectMode',
+        [title]='selectMode ? "Exit selection mode (Esc)" : "Select multiple items"',
+        (click)='toggleSelectMode($event)'
+    )
+        i.fas.fa-check-square.me-1(*ngIf='selectMode')
+        i.far.fa-check-square.me-1(*ngIf='!selectMode')
+        div(translate) Select
+
     button.btn.btn-link.btn-sm.flex-shrink-0.d-flex(type='button', (click)='openCreateDirectoryModal()')
         i.fas.fa-plus.me-1
         div(translate) Create directory
@@ -143,6 +155,45 @@
         span.input-group-text.filter-count(*ngIf='fileList !== null', data-testid='filter-count') {{filteredEntries.length}} / {{fileList.length}}
         button.btn.btn-secondary(type='button', data-testid='filter-clear', (click)='clearFilter(true)')
             i.fas.fa-times
+
+.selection-bar.d-flex.align-items-center.border-bottom(
+    *ngIf='selectedCount > 0',
+    data-testid='selection-bar'
+)
+    button.selection-check-all.me-2(
+        type='button',
+        role='checkbox',
+        data-testid='selection-toggle-all',
+        [attr.aria-checked]='isAllVisibleSelected',
+        [title]='isAllVisibleSelected ? "Deselect all" : "Select all visible"',
+        (click)='toggleSelectAllVisible($event)'
+    )
+        i.fas.fa-check-square.text-primary(*ngIf='isAllVisibleSelected')
+        i.fas.fa-minus-square.text-primary(*ngIf='!isAllVisibleSelected')
+    .selection-summary.me-auto(data-testid='selection-summary')
+        strong {{selectedCount}} selected
+        span.text-muted.ms-2(*ngIf='selectionSummary.directoryCount > 0') ({{selectionSummary.directoryCount}} {{selectionSummary.directoryCount === 1 ? 'folder' : 'folders'}})
+        span.text-muted.ms-2(*ngIf='selectionSummary.knownFileBytes > 0') · {{selectionSummary.knownFileBytes|filesize}}
+    button.btn.btn-primary.btn-sm.ms-2(
+        type='button',
+        data-testid='batch-download-btn',
+        (click)='downloadSelectedItems()'
+    )
+        i.fas.fa-download.me-1
+        span(translate) Download
+    button.btn.btn-outline-danger.btn-sm.ms-2(
+        type='button',
+        data-testid='batch-delete-btn',
+        (click)='deleteSelectedItems()'
+    )
+        i.fas.fa-trash-alt.me-1
+        span(translate) Delete
+    button.btn.btn-link.btn-sm.ms-1(
+        type='button',
+        data-testid='batch-clear-btn',
+        (click)='clearSelection()'
+    )
+        span(translate) Clear
 
 .status-banner.alert.alert-warning.d-flex.align-items-center.mb-0(
     *ngIf='fallbackNotice',
@@ -200,7 +251,7 @@
 
     div(*ngIf='sftp && !loadError')
         div(*ngIf='fileList === null', translate) Loading
-        .list-group.list-group-light(*ngIf='fileList !== null')
+        .list-group.list-group-light(*ngIf='fileList !== null', [class.multi-select-active]='isMultiSelectActive')
             .list-group-item.list-group-item-action.d-flex.align-items-center(
                 *ngIf='path !== "/" && (!isFilterActive || filteredEntries.length === 0)',
                 data-testid='go-up-item',
@@ -212,11 +263,23 @@
             .list-group-item.list-group-item-action.d-flex.align-items-center.file-row(
                 *ngFor='let row of visibleEntries; trackBy: trackByVisibleRow',
                 [class.selected]='row.index === selectedIndex',
+                [class.checked]='row.checked',
                 [attr.data-index]='row.index',
                 [attr.data-name]='row.entry.item.name',
+                [attr.data-checked]='row.checked ? "true" : "false"',
                 (contextmenu)='onItemContextMenu(row.entry.item, row.index, $event)',
-                (click)='onItemClick(row.entry.item, row.index)'
+                (click)='onItemClick(row.entry.item, row.index, $event)'
             )
+                button.row-checkbox(
+                    type='button',
+                    role='checkbox',
+                    data-testid='row-checkbox',
+                    [attr.aria-checked]='row.checked',
+                    [attr.aria-label]='"Select " + row.entry.item.name',
+                    (click)='onCheckboxClick(row.entry.item, row.index, $event)'
+                )
+                    i.fas.fa-check-square.text-primary(*ngIf='row.checked')
+                    i.far.fa-square(*ngIf='!row.checked')
                 i.fa-fw([class]='row.icon')
                 .file-name
                     ng-container(*ngFor='let seg of row.entry.segments; trackBy: trackBySegment')

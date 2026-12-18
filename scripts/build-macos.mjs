@@ -7,6 +7,7 @@ import { createReadStream } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { patchAppBundleMachOUuids } from './coport/macho-uuid.mjs'
 import * as vars from './vars.mjs'
 
 process.env.ARCH = process.env.ARCH || process.arch
@@ -20,7 +21,12 @@ process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 process.env.CSC_FOR_PULL_REQUEST = 'true'
 
 const codesign = promisify(execFile)
+const bundleId = 'io.github.uberprinz.coport'
 async function signCoport ({ app }) {
+    // coport: Give Electron main & helper binaries deterministic bundle-scoped LC_UUIDs
+    // before ad-hoc signing so macOS Local Network privacy (nehelper UUID cache) never
+    // collides with other Electron apps or legacy local.coport.app installs.
+    patchAppBundleMachOUuids(app, bundleId)
     await codesign('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', app])
     await codesign('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
 }

@@ -1750,4 +1750,36 @@ describe('SFTPPanelComponent real entry-point tests with SerialFileBackend', () 
             harness.panel.ngOnDestroy()
         }
     })
+
+    it('formats batch confirmLargeTransfer prompt with item count, aggregate size, baudrate, and ETA', async () => {
+        const prompts: MessageBoxOptions[] = []
+        let nextResponse = 1
+        const backend = new SerialFileBackend({
+            generation: 'gen-batch',
+            baudrate: 921600,
+            bitsPerByte: 10,
+            showMessageBox: async options => {
+                prompts.push(options)
+                return { response: nextResponse }
+            },
+            invoke: async () => ({ ok: true, result: null }),
+        })
+
+        // Aggregate <= 5 MiB does not prompt
+        assert.equal(await backend.confirmLargeTransfer('download', '5 items', SERIAL_LARGE_TRANSFER_THRESHOLD, { itemCount: 5 }), true)
+        assert.equal(prompts.length, 0)
+
+        // Aggregate > 5 MiB prompts once with item count and aggregate size, default Cancel
+        const total = 6 * 1024 * 1024
+        assert.equal(await backend.confirmLargeTransfer('download', '6 items', total, { itemCount: 6 }), false)
+        assert.equal(prompts.length, 1)
+        assert.match(prompts[0].message, /Download 6 items \(6\.00 MiB\) over serial\?/)
+        assert.match(prompts[0].detail ?? '', /921600 bps/)
+        assert.equal(prompts[0].defaultId, 1)
+        assert.equal(prompts[0].cancelId, 1)
+
+        nextResponse = 0
+        assert.equal(await backend.confirmLargeTransfer('download', '6 items', total, { itemCount: 6 }), true)
+        assert.equal(prompts.length, 2)
+    })
 })

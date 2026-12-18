@@ -316,7 +316,12 @@ export class SerialFileBackend implements FileBackend {
         return serialFileRequest<T>(op, args, this.invoke)
     }
 
-    async confirmLargeTransfer (direction: SerialTransferDirection, name: string, size: number): Promise<boolean> {
+    async confirmLargeTransfer (
+        direction: SerialTransferDirection,
+        name: string,
+        size: number,
+        options?: { itemCount?: number },
+    ): Promise<boolean> {
         if (!Number.isFinite(size) || size <= SERIAL_LARGE_TRANSFER_THRESHOLD) {
             return true
         }
@@ -331,9 +336,13 @@ export class SerialFileBackend implements FileBackend {
         const detail = direction === 'download'
             ? `Current baud rate: ${baudrate} bps. Estimated time: ~${eta} (compressible content may transfer faster).`
             : `Current baud rate: ${baudrate} bps. Estimated time: ~${eta}.`
+        const itemCount = options?.itemCount
+        const message = typeof itemCount === 'number' && itemCount > 1
+            ? `${action} ${itemCount} items (${sizeText}) over serial?`
+            : `${action} large file "${name}" (${sizeText}) over serial?`
         const result = await this.showMessageBox({
             type: 'warning',
-            message: `${action} large file "${name}" (${sizeText}) over serial?`,
+            message,
             detail,
             buttons: ['Continue', 'Cancel'],
             defaultId: 1,

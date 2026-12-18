@@ -26,6 +26,58 @@
         flex: none;
     }
 
+    > .selection-bar {
+        flex: none;
+        padding: 6px 20px;
+        font-size: 12px;
+        background: rgba(var(--bs-primary-rgb, 13, 110, 253), .08);
+    }
+
+    .selection-check-all,
+    .row-checkbox {
+        border: none;
+        background: transparent;
+        color: inherit;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        flex-shrink: 0;
+        cursor: pointer;
+    }
+
+    .select-mode-toggle {
+        border-radius: 4px;
+        text-decoration: none;
+
+        &.active {
+            color: var(--bs-primary, #0d6efd);
+            background: rgba(var(--bs-primary-rgb, 13, 110, 253), .16);
+        }
+    }
+
+    .row-checkbox {
+        margin-right: 6px;
+        opacity: .3;
+        transition: opacity .1s ease;
+    }
+
+    .file-row:hover .row-checkbox,
+    .file-row:focus-within .row-checkbox {
+        opacity: .85;
+
+        &:hover {
+            opacity: 1;
+        }
+    }
+
+    .multi-select-active .file-row .row-checkbox,
+    .file-row.checked .row-checkbox {
+        opacity: 1;
+    }
+
     > .status-banner {
         flex: none;
         border-radius: 0;
@@ -206,6 +258,10 @@
     .list-group-item-action {
         &:hover {
             background: rgba(white, .05);
+        }
+
+        &.checked {
+            background: rgba(var(--bs-primary-rgb, 13, 110, 253), .16);
         }
 
         &.selected {

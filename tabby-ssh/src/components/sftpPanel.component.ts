@@ -25,6 +25,15 @@ import { FileBackend } from '../api/fileBackend'
 import { SFTPContextMenuItemProvider } from '../api'
 import { NgbModal, NgbModalRef } from '@ng-bootstrap/ng-bootstrap'
 import { SFTPCreateDirectoryModalComponent } from './sftpCreateDirectoryModal.component'
+import { SFTPDeleteModalComponent } from './sftpDeleteModal.component'
+import {
+    BatchDeleteResult,
+    buildBatchDeleteConfirm,
+    formatBatchDeleteSummary,
+    formatBatchDownloadSummary,
+    resolveBatchDownloadConcurrency,
+    runBatchDownload,
+} from '../utils/filePanelBatch'
 import {
     createDefaultFilePanelStateClient,
     FilePanelStateClient,
@@ -38,6 +47,18 @@ import {
     filterAndSortEntries,
     sortFileEntries,
 } from '../utils/filePanelFilter'
+import {
+    createEmptyFileSelection,
+    EMPTY_FILE_SELECTION_SUMMARY,
+    FileSelectionState,
+    FileSelectionSummary,
+    getOrderedSelectedItems,
+    pruneSelectionToVisible,
+    selectAllVisible,
+    selectItemRange,
+    summarizeSelection,
+    toggleItemSelection,
+} from '../utils/filePanelSelection'
 import {
     cancelPendingDirectoryUpload,
     cancelPendingFileUpload,
@@ -77,6 +98,7 @@ interface VisibleFileRow {
     entry: FilteredFileEntry<SFTPFile>
     icon: string
     mode: string
+    checked: boolean
 }
 
 interface FolderTraversalState {
@@ -125,7 +147,10 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
     editingPath: string | null = null
     showFilter = false
     filterText = ''
+    selectMode = false
     selectedIndex = -1
+    selectionState: FileSelectionState = createEmptyFileSelection()
+    selectionSummary: FileSelectionSummary = EMPTY_FILE_SELECTION_SUMMARY
     favorites: string[] = []
     recentPaths: string[] = []
     isCurrentPathFavorite = false
@@ -215,6 +240,113 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
 
     get isFilterActive (): boolean {
         return this.showFilter && this.filterText.trim() !== ''
+    }
+
+    get selectedCount (): number {
+        return this.selectionState.selectedPaths.size
+    }
+
+    get isMultiSelectActive (): boolean {
+        return this.selectMode || this.selectedCount > 0
+    }
+
+    toggleSelectMode (event?: Event): void {
+        event?.preventDefault()
+        event?.stopPropagation()
+        this.showPlacesDropdown = false
+        if (this.selectMode) {
+            this.exitSelectMode()
+        } else {
+            this.selectMode = true
+        }
+        this.focusPanelIfOwned()
+    }
+
+    exitSelectMode (): void {
+        this.selectMode = false
+        this.clearSelection()
+    }
+
+    get isAllVisibleSelected (): boolean {
+        return this.filteredFileList.length > 0 && this.selectionState.selectedPaths.size === this.filteredFileList.length
+    }
+
+    getSelectedItems (): SFTPFile[] {
+        return getOrderedSelectedItems(this.filteredFileList, this.selectionState.selectedPaths)
+    }
+
+    getSelectedCount (): number {
+        return this.selectionState.selectedPaths.size
+    }
+
+    isPathSelected (fullPath: string): boolean {
+        return this.selectionState.selectedPaths.has(fullPath)
+    }
+
+    isItemSelected (item: SFTPFile): boolean {
+        return this.selectionState.selectedPaths.has(item.fullPath)
+    }
+
+    clearSelection (): void {
+        if (this.selectionState.selectedPaths.size === 0 && this.selectionState.anchorPath === null) {
+            return
+        }
+        this.selectionState = createEmptyFileSelection()
+        this.selectionSummary = EMPTY_FILE_SELECTION_SUMMARY
+        this.syncVisibleRowChecked()
+    }
+
+    selectAllVisibleItems (): void {
+        if (!this.fileList || this.filteredFileList.length === 0) {
+            return
+        }
+        this.applySelectionState(
+            selectAllVisible(this.getVisiblePaths(), this.selectionState.anchorPath),
+        )
+    }
+
+    toggleSelectAllVisible (event?: Event): void {
+        event?.preventDefault()
+        event?.stopPropagation()
+        if (this.isAllVisibleSelected) {
+            this.clearSelection()
+        } else {
+            this.selectAllVisibleItems()
+        }
+        this.focusPanelIfOwned()
+    }
+
+    private getVisiblePaths (): string[] {
+        return this.filteredFileList.map(item => item.fullPath)
+    }
+
+    private applySelectionState (next: FileSelectionState): void {
+        this.selectionState = next
+        this.selectionSummary = summarizeSelection(
+            getOrderedSelectedItems(this.filteredFileList, next.selectedPaths),
+        )
+        this.syncVisibleRowChecked()
+    }
+
+    private syncVisibleRowChecked (): void {
+        if (this.visibleEntries.length === 0) {
+            return
+        }
+        for (const row of this.visibleEntries) {
+            row.checked = this.selectionState.selectedPaths.has(row.entry.item.fullPath)
+        }
+    }
+
+    private pruneSelectionToVisibleEntries (): void {
+        if (this.selectionState.selectedPaths.size === 0 && this.selectionState.anchorPath === null) {
+            this.selectionSummary = EMPTY_FILE_SELECTION_SUMMARY
+            return
+        }
+        const next = pruneSelectionToVisible(this.selectionState, this.getVisiblePaths())
+        this.selectionState = next
+        this.selectionSummary = summarizeSelection(
+            getOrderedSelectedItems(this.filteredFileList, next.selectedPaths),
+        )
     }
 
     constructor (
@@ -393,6 +525,9 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         this.visibleStartIndex = 0
         this.visibleEndIndex = 0
         this.selectedIndex = -1
+        this.selectMode = false
+        this.selectionState = createEmptyFileSelection()
+        this.selectionSummary = EMPTY_FILE_SELECTION_SUMMARY
     }
 
     private async initializeBackendAndNavigate (
@@ -589,6 +724,10 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             if (finalized.cancelled || this.isNavigationStale(request, epoch, backend)) {
                 return
             }
+            const previousPath = this.currentPath
+            if (finalized.path !== previousPath) {
+                this.exitSelectMode()
+            }
             this.setCurrentPath(finalized.path, true)
             this.clearFilter()
             this.fallbackNotice = null
@@ -780,14 +919,204 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         }
     }
 
-    onItemClick (item: SFTPFile, index: number): void {
+    onItemClick (item: SFTPFile, index: number, event?: MouseEvent): void {
+        const isToggleMod = Boolean(event && (event.metaKey || event.ctrlKey))
+        const isShift = Boolean(event?.shiftKey)
+        if (isShift) {
+            event?.preventDefault()
+            event?.stopPropagation()
+            const fallbackAnchor = this.selectedIndex >= 0 && this.selectedIndex < this.filteredEntries.length
+                ? this.filteredEntries[this.selectedIndex].item.fullPath
+                : null
+            this.applySelectionState(
+                selectItemRange(this.selectionState, this.getVisiblePaths(), item.fullPath, fallbackAnchor, isToggleMod),
+            )
+            this.selectedIndex = index
+            this.focusPanelIfOwned()
+            return
+        }
+        if (isToggleMod || this.selectMode) {
+            event?.preventDefault()
+            event?.stopPropagation()
+            this.applySelectionState(toggleItemSelection(this.selectionState, item.fullPath))
+            this.selectedIndex = index
+            this.focusPanelIfOwned()
+            return
+        }
+        if (this.selectedCount > 0) {
+            this.clearSelection()
+        }
         this.selectedIndex = index
         void this.open(item)
+    }
+
+    onCheckboxClick (item: SFTPFile, index: number, event: MouseEvent): void {
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.shiftKey) {
+            const fallbackAnchor = this.selectedIndex >= 0 && this.selectedIndex < this.filteredEntries.length
+                ? this.filteredEntries[this.selectedIndex].item.fullPath
+                : null
+            this.applySelectionState(
+                selectItemRange(this.selectionState, this.getVisiblePaths(), item.fullPath, fallbackAnchor, true),
+            )
+        } else {
+            this.applySelectionState(toggleItemSelection(this.selectionState, item.fullPath))
+        }
+        this.selectedIndex = index
+        this.focusPanelIfOwned()
     }
 
     onItemContextMenu (item: SFTPFile, index: number, event: MouseEvent): void {
         this.selectedIndex = index
         void this.showContextMenu(item, event)
+    }
+
+    async downloadSelectedItems (
+        backend: FileBackend | null = this.backend,
+        epoch = this._sessionEpoch,
+    ): Promise<void> {
+        if (!backend || !this.isSessionActive(epoch, backend)) {
+            return
+        }
+        const items = this.getSelectedItems()
+        if (items.length === 0) {
+            return
+        }
+        const batchId = Math.random().toString(16).slice(2, 10)
+        const startedAt = Date.now()
+        const batchLabel = items.length === 1 ? items[0].name : `${items.length} items`
+        const hasDirsOrSymlinks = items.some(item => item.isDirectory || item.isSymlink)
+        const knownBytes = items.reduce(
+            (sum, item) => sum + (!item.isDirectory && !item.isSymlink && Number.isFinite(item.size) && item.size > 0 ? item.size : 0),
+            0,
+        )
+        try {
+            let preConfirmed = false
+            if (!hasDirsOrSymlinks && backend.confirmLargeTransfer && knownBytes > 0) {
+                const confirmed = await backend.confirmLargeTransfer('download', batchLabel, knownBytes, { itemCount: items.length })
+                if (!confirmed || !this.isSessionActive(epoch, backend)) {
+                    return
+                }
+                preConfirmed = true
+            }
+            const transfer = await this.platform.startDownloadBatch(
+                batchLabel,
+                knownBytes,
+                () => this.isSessionActive(epoch, backend),
+            )
+            if (!transfer) {
+                return
+            }
+            if (!this.isSessionActive(epoch, backend)) {
+                transfer.cancel()
+                transfer.close()
+                return
+            }
+            console.info('[coport-file-batch]', {
+                batchId,
+                op: 'download',
+                phase: 'start',
+                selectedCount: items.length,
+                knownBytes,
+                concurrency: resolveBatchDownloadConcurrency(backend),
+            })
+            const result = await runBatchDownload(items, transfer, backend, {
+                isActive: () => this.isSessionActive(epoch, backend),
+                batchLabel,
+                preConfirmedLargeTransfer: preConfirmed,
+            })
+            console.info('[coport-file-batch]', {
+                batchId,
+                op: 'download',
+                phase: 'end',
+                succeeded: result.succeededCount,
+                totalFiles: result.totalFiles,
+                failed: result.failed.length,
+                cancelled: result.cancelled,
+                aborted: result.aborted,
+                durationMs: Date.now() - startedAt,
+            })
+            if (!this.isSessionActive(epoch, backend)) {
+                return
+            }
+            const summary = formatBatchDownloadSummary(result)
+            if (summary.level === 'error') {
+                this.notifications.error(summary.message)
+            } else if (summary.level === 'notice') {
+                this.notifications.notice(summary.message)
+            }
+        } catch (error) {
+            if (this.isSessionActive(epoch, backend)) {
+                this.notifications.error(`Failed to download selected items: ${extractErrorMessage(error)}`)
+            }
+        }
+    }
+
+    async deleteSelectedItems (
+        backend: FileBackend | null = this.backend,
+        epoch = this._sessionEpoch,
+    ): Promise<void> {
+        if (!backend || !this.isSessionActive(epoch, backend)) {
+            return
+        }
+        const items = this.getSelectedItems()
+        if (items.length === 0) {
+            return
+        }
+        const batchId = Math.random().toString(16).slice(2, 10)
+        const startedAt = Date.now()
+        const targetDir = this.path
+        const request = this.navigation
+        const hasDirectories = items.some(item => item.isDirectory && !item.isSymlink)
+        const confirmOptions = buildBatchDeleteConfirm(items, targetDir, {
+            isSerial: Boolean(backend.sequentialFolderDownload),
+        })
+        const confirm = await this.platform.showMessageBox(confirmOptions)
+        if (confirm.response !== 0) {
+            return
+        }
+        if (!this.isSessionActive(epoch, backend) || request !== this.navigation || this.path !== targetDir) {
+            return
+        }
+        console.info('[coport-file-batch]', {
+            batchId,
+            op: 'delete',
+            phase: 'start',
+            selectedCount: items.length,
+            hasDirectories,
+        })
+        const modal = this.ngbModal.open(SFTPDeleteModalComponent, { backdrop: 'static' })
+        this.registerModal(modal)
+        modal.componentInstance.items = items
+        modal.componentInstance.sftp = backend
+        modal.componentInstance.shouldContinue = () => this.isSessionActive(epoch, backend)
+        const result = await modal.result.catch(() => null) as BatchDeleteResult | null
+        console.info('[coport-file-batch]', {
+            batchId,
+            op: 'delete',
+            phase: 'end',
+            deleted: result?.deletedCount ?? 0,
+            failed: result?.failed.length ?? 0,
+            aborted: result?.aborted ?? false,
+            cancelled: result?.cancelled ?? false,
+            durationMs: Date.now() - startedAt,
+        })
+        if (!this.isSessionActive(epoch, backend)) {
+            return
+        }
+        this.clearSelection()
+        if (result) {
+            const summary = formatBatchDeleteSummary(result)
+            if (summary.level === 'error') {
+                this.notifications.error(summary.message)
+            } else {
+                this.notifications.notice(summary.message)
+            }
+        }
+        if (!result?.aborted && request === this.navigation && this.path === targetDir) {
+            await this.navigate(targetDir)
+        }
     }
 
     async downloadItem (
@@ -1700,6 +2029,7 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
                 entry,
                 icon: meta.icon,
                 mode: meta.mode,
+                checked: this.selectionState.selectedPaths.has(entry.item.fullPath),
             }
         }
         this.visibleEntries = rows
@@ -1747,6 +2077,8 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             this.filteredEntries = filterAndSortEntries(this.fileList, this.filterText)
             this.filteredFileList = this.filteredEntries.map(entry => entry.item)
         }
+
+        this.pruneSelectionToVisibleEntries()
 
         if (this.filteredEntries.length === 0) {
             this.selectedIndex = -1
@@ -1798,6 +2130,10 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
     }
 
     private async activateSelectedItem (): Promise<void> {
+        if (this.selectedCount > 0) {
+            await this.downloadSelectedItems()
+            return
+        }
         if (this.selectedIndex < 0 || this.selectedIndex >= this.filteredEntries.length) {
             return
         }
@@ -1814,6 +2150,11 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
         }
         if (this.showPlacesDropdown) {
             this.showPlacesDropdown = false
+            this.focusPanel()
+            return
+        }
+        if (this.selectMode || this.selectedCount > 0) {
+            this.exitSelectMode()
             this.focusPanel()
             return
         }
@@ -1866,6 +2207,15 @@ export class SFTPPanelComponent implements OnInit, AfterViewInit, OnChanges, OnD
             ),
         )
         if (isOtherEditable) {
+            return
+        }
+
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'a') {
+            if (!isFilterInput && this.fileList !== null) {
+                event.preventDefault()
+                event.stopPropagation()
+                this.selectAllVisibleItems()
+            }
             return
         }
 

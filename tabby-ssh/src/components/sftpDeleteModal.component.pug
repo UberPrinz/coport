@@ -1,6 +1,11 @@
 .modal-body
-    label(translate) Deleting
-    .no-wrap {{progressMessage}}
+    label(*ngIf='totalTop === 0', translate) Deleting
+    label(*ngIf='totalTop > 0')
+        span(translate) Deleting
+        span.ms-1 ({{completedTop}} / {{totalTop}})
+        span.badge.bg-danger.ms-2(*ngIf='failedCount > 0') {{failedCount}} failed
+    .no-wrap.text-truncate([title]='progressMessage') {{progressMessage}}
+    .small.text-muted.mt-1(*ngIf='cancelled && totalTop > 0') Stopping after current operation...
 
 .modal-footer
-    button.btn.btn-danger((click)='cancel()', translate) Cancel
+    button.btn.btn-danger(type='button', [disabled]='cancelled && totalTop > 0', (click)='cancel()', translate) Cancel

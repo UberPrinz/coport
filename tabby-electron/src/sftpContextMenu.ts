@@ -20,6 +20,17 @@ export class EditSFTPContextMenu extends SFTPContextMenuItemProvider {
     }
 
     async getItems (item: SFTPFile, panel: SFTPPanelComponent): Promise<MenuItemOptions[]> {
+        if (panel.isItemSelected(item) && panel.getSelectedCount() > 1) {
+            const selected = panel.getSelectedItems()
+            return [
+                {
+                    click: () => this.platform.setClipboard({
+                        text: selected.map(entry => entry.fullPath).join('\n'),
+                    }),
+                    label: this.translate.instant('Copy {count} full paths', { count: selected.length }),
+                },
+            ]
+        }
         const items: MenuItemOptions[] = [
             {
                 click: () => this.platform.setClipboard({

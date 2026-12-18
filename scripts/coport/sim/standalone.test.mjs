@@ -68,6 +68,8 @@ test('identity: bundle ID is formalized to io.github.uberprinz.coport across pac
     const builder = yaml.load(read('electron-builder.yml'))
     assert.equal(builder.appId, bundleId)
     assert.deepEqual(builder.protocols, [{ name: 'Coport URL', schemes: ['coport'] }])
+    assert.equal(typeof builder.mac?.extendInfo?.NSLocalNetworkUsageDescription, 'string')
+    assert.ok(builder.mac.extendInfo.NSLocalNetworkUsageDescription.trim().length > 0)
 
     const mainSwift = read('extras/coport-mcp/main.swift')
     assert.ok(mainSwift.includes(`"-b", "${bundleId}"`), 'extras/coport-mcp/main.swift should launch formalized bundle ID')
@@ -412,4 +414,81 @@ test('cleanup-m3: upstream readmes, repo metadata, workflows and screenshots are
         '.github/workflows/docs.yml', '.github/workflows/release.yml', '.github/workflows/codeql-analysis.yml',
         'docs/kofi.png', 'docs/readme.png', 'docs/readme-ssh.png', 'docs/readme-terminal.png',
     ]) assert.equal(exists(file), false, file)
+})
+
+test('macos-local-network: Mach-O LC_UUID patching is deterministic, idempotent, and bundle-scoped across thin and fat binaries', async () => {
+    const {
+        deriveMachOUuid,
+        formatUuid,
+        patchMachOUuidBuffer,
+        readMachOUuids,
+    } = await import('../macho-uuid.mjs')
+
+    function makeThinMachO64 (cputype, cpusubtype, uuidHex) {
+        const buf = Buffer.alloc(64, 0)
+        buf.writeUInt32LE(0xfeedfacf, 0) // MH_MAGIC_64
+        buf.writeInt32LE(cputype, 4)
+        buf.writeInt32LE(cpusubtype, 8)
+        buf.writeUInt32LE(2, 12) // MH_EXECUTE
+        buf.writeUInt32LE(1, 16) // ncmds
+        buf.writeUInt32LE(24, 20) // sizeofcmds
+        buf.writeUInt32LE(0x1b, 32) // LC_UUID
+        buf.writeUInt32LE(24, 36) // cmdsize
+        Buffer.from(uuidHex.replace(/-/g, ''), 'hex').copy(buf, 40)
+        return buf
+    }
+
+    const upstreamUuid = '4C4C44C3-5555-3144-A15C-347B7FDCC1E9'
+    const arm64Slice = makeThinMachO64(0x0100000c, 0, upstreamUuid)
+    const patched = patchMachOUuidBuffer(arm64Slice, {
+        bundleId: 'io.github.uberprinz.coport',
+        relativePath: 'Contents/MacOS/Coport',
+    })
+    assert.equal(patched.length, 1)
+    assert.equal(patched[0].previousUuid, upstreamUuid)
+    assert.notEqual(patched[0].uuid, upstreamUuid)
+    assert.ok(!patched[0].uuid.startsWith('4C4C44'))
+    assert.equal(readMachOUuids(arm64Slice)[0].uuid, patched[0].uuid)
+
+    // Idempotent across repeated patches
+    const patchedAgain = patchMachOUuidBuffer(arm64Slice, {
+        bundleId: 'io.github.uberprinz.coport',
+        relativePath: 'Contents/MacOS/Coport',
+    })
+    assert.equal(patchedAgain[0].uuid, patched[0].uuid)
+
+    // Distinct across bundle IDs and helper paths
+    const legacyUuid = formatUuid(deriveMachOUuid({
+        bundleId: 'local.coport.app',
+        relativePath: 'Contents/MacOS/Coport',
+        cputype: 0x0100000c,
+        cpusubtype: 0,
+    }))
+    const helperUuid = formatUuid(deriveMachOUuid({
+        bundleId: 'io.github.uberprinz.coport',
+        relativePath: 'Contents/Frameworks/Coport Helper.app/Contents/MacOS/Coport Helper',
+        cputype: 0x0100000c,
+        cpusubtype: 0,
+    }))
+    assert.notEqual(patched[0].uuid, legacyUuid)
+    assert.notEqual(patched[0].uuid, helperUuid)
+
+    // Universal (FAT_MAGIC) binary patches every slice independently
+    const s1 = makeThinMachO64(0x0100000c, 0, upstreamUuid)
+    const s2 = makeThinMachO64(0x01000007, 3, upstreamUuid)
+    const fatHeader = Buffer.alloc(8 + 20 * 2, 0)
+    fatHeader.writeUInt32BE(0xcafebabe, 0)
+    fatHeader.writeUInt32BE(2, 4)
+    fatHeader.writeUInt32BE(fatHeader.length, 8 + 8)
+    fatHeader.writeUInt32BE(s1.length, 8 + 12)
+    fatHeader.writeUInt32BE(fatHeader.length + s1.length, 8 + 20 + 8)
+    fatHeader.writeUInt32BE(s2.length, 8 + 20 + 12)
+    const fat = Buffer.concat([fatHeader, s1, s2])
+    const fatPatched = patchMachOUuidBuffer(fat, {
+        bundleId: 'io.github.uberprinz.coport',
+        relativePath: 'Contents/MacOS/Coport',
+    })
+    assert.equal(fatPatched.length, 2)
+    assert.notEqual(fatPatched[0].uuid, fatPatched[1].uuid)
+    assert.deepEqual(readMachOUuids(fat).map(s => s.uuid), fatPatched.map(s => s.uuid))
 })
