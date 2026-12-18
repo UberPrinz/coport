@@ -41,6 +41,8 @@ export abstract class FileTransfer {
         return this.totalSize
     }
 
+    getRevealPath? (): string | null
+
     isComplete (): boolean {
         return !this.cancelled && !this.pendingCommit && (this.completed || this.completedBytes >= this.getSize())
     }
@@ -143,6 +145,15 @@ export abstract class FileDownload extends FileTransfer {
 export abstract class DirectoryDownload extends FileTransfer {
     abstract createDirectory (relativePath: string): Promise<void>
     abstract createFile (relativePath: string, mode: number | undefined, size: number, atomic?: boolean, preserveExistingMode?: boolean): Promise<FileDownload>
+
+    createUniqueDirectory? (relativePath: string): Promise<string>
+    createUniqueFile? (
+        relativePath: string,
+        mode: number | undefined,
+        size: number,
+        atomic?: boolean,
+        preserveExistingMode?: boolean,
+    ): Promise<{ relativePath: string, transfer: FileDownload }>
 }
 
 export abstract class FileUpload extends FileTransfer {
@@ -225,6 +236,11 @@ export abstract class PlatformService {
 
     abstract startDownload (name: string, mode: number | undefined, size: number, filePath?: string, atomic?: boolean, canOpen?: () => boolean, preserveExistingMode?: boolean): Promise<FileDownload|null>
     abstract startDownloadDirectory (name: string, estimatedSize?: number, canOpen?: () => boolean): Promise<DirectoryDownload|null>
+
+    async startDownloadBatch (_name: string, _estimatedSize?: number, _canOpen?: () => boolean): Promise<DirectoryDownload|null> {
+        throw new Error('Not implemented')
+    }
+
     abstract startUpload (options?: FileUploadOptions): Promise<FileUpload[]>
     abstract startUploadDirectory (paths?: string[]): Promise<DirectoryUpload>
 

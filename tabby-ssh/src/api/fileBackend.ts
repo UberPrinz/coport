@@ -7,11 +7,17 @@ export interface FileBackend {
     preserveExistingMode?: boolean
     readonly closedMessage?: string
     readonly sequentialFolderDownload?: boolean
+    readonly maxBatchDownloadConcurrency?: number
     closed$?: Observable<void>
     normalizePath?: (path: string) => string
     resolvePath?: (path: string) => Promise<string>
     isDirectoryUnavailable?: (error: unknown) => boolean
-    confirmLargeTransfer?: (direction: 'upload' | 'download', name: string, size: number) => Promise<boolean>
+    confirmLargeTransfer?: (
+        direction: 'upload' | 'download',
+        name: string,
+        size: number,
+        options?: { itemCount?: number },
+    ) => Promise<boolean>
     readdir: (path: string) => Promise<SFTPFile[]>
     stat: (path: string) => Promise<SFTPFile>
     readlink: (path: string) => Promise<string>
