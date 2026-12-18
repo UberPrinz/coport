@@ -4,6 +4,7 @@ import { lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { extractFile, listPackage } from '@electron/asar'
 import plist from 'plist'
+import { verifyAppBundleMachOUuids } from './macho-uuid.mjs'
 import { version } from '../vars.mjs'
 
 const outputDir = resolve(process.argv[2] ?? 'dist')
@@ -117,8 +118,16 @@ try {
         check('CFBundleShortVersionString', version, info.CFBundleShortVersionString)
         check('CFBundleURLSchemes', ['coport'], info.CFBundleURLTypes?.flatMap(type => type.CFBundleURLSchemes ?? []) ?? [])
         check('NSHumanReadableCopyright', 'Copyright © 2026 Coport contributors', info.NSHumanReadableCopyright)
+        check('NSLocalNetworkUsageDescription present', true, typeof info.NSLocalNetworkUsageDescription === 'string' && info.NSLocalNetworkUsageDescription.trim().length > 0)
     } else {
         console.error(infoResult.output)
+    }
+
+    const uuidChecks = verifyAppBundleMachOUuids(bundle, 'io.github.uberprinz.coport')
+    check('Mach-O executable LC_UUID count >= 1', true, uuidChecks.length >= 1)
+    for (const entry of uuidChecks) {
+        const allMatch = entry.slices.length > 0 && entry.slices.every(slice => slice.matches)
+        check(`LC_UUID ${entry.relativePath}`, true, allMatch)
     }
 
     for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
