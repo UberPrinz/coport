@@ -3,7 +3,7 @@ import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap'
 import { BaseComponent, NotificationsService } from 'tabby-core'
 import { SFTPFile } from '../session/sftp'
 import { FileBackend } from '../api/fileBackend'
-import { BatchDeleteResult, runBatchDelete } from '../utils/filePanelBatch'
+import { BatchDeleteResult, runBatchDelete, verifyDirectoryNotSymlink } from '../utils/filePanelBatch'
 
 /** @hidden */
 @Component({
@@ -108,6 +108,13 @@ export class SFTPDeleteModalComponent extends BaseComponent {
         this.progressMessage = file.fullPath
 
         if (file.isDirectory && !file.isSymlink) {
+            const linkCheck = await verifyDirectoryNotSymlink(file.fullPath, this.sftp)
+            if (this.isStopped()) {
+                return
+            }
+            if (linkCheck === 'symlink') {
+                throw new Error(`Refusing to recurse into symlink: ${file.fullPath}`)
+            }
             const children = await this.sftp.readdir(file.fullPath)
             if (this.isStopped()) {
                 return

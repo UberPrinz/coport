@@ -18,6 +18,7 @@ import {
     allocateUniqueFilePath,
     commitFileWithoutOverwrite,
     createUniqueDirectory,
+    openStagedFileResources,
     resolveInsideBase,
 } from '../utils/downloadDestination'
 export { resolveInsideBase }
@@ -609,33 +610,47 @@ class ElectronFileDownload extends FileDownload {
         return { path: tempPath }
     }
 
-    private releaseTemporary (): Promise<void> {
-        const temp = this.temporary
-        if (!temp) {
-            return Promise.resolve()
-        }
-        this.temporary = undefined
+    private releaseTemporaryRecord (temp: { id?: string, path: string }): Promise<void> {
         if (temp.id) {
             return this.electron.ipcRenderer.invoke('coport-adb:fs:release-local', { id: temp.id }).then(() => undefined)
         }
         return fs.rm(temp.path, { force: true })
     }
 
+    private releaseTemporary (): Promise<void> {
+        const temp = this.temporary
+        if (!temp) {
+            return Promise.resolve()
+        }
+        this.temporary = undefined
+        return this.releaseTemporaryRecord(temp)
+    }
+
     async open (): Promise<void> {
         try {
-            if (this.atomic) {
-                this.temporary = await this.reserveTemporary()
-                if (this.closed || this.isCancelled() || (this.canCommit && !this.canCommit())) {
-                    throw new Error('Download cancelled')
-                }
-                this.file = await fs.open(this.temporary.path, 'r+')
-            } else {
-                const openFlag = this.options?.autoRename ? 'wx' : 'w'
-                this.file = await fs.open(this.filePath, openFlag, this.mode ?? 0o666)
-            }
-            if (this.closed || this.isCancelled() || (this.canCommit && !this.canCommit())) {
-                throw new Error('Download cancelled')
-            }
+            const opened = await openStagedFileResources<fs.FileHandle>({
+                atomic: this.atomic,
+                filePath: this.filePath,
+                openFlag: this.options?.autoRename ? 'wx' : 'w',
+                mode: this.mode ?? 0o666,
+                isAborted: () => this.closed || this.isCancelled() || Boolean(this.canCommit && !this.canCommit()),
+                reserveTemporary: () => this.reserveTemporary(),
+                releaseTemporary: temp => {
+                    if (this.temporary === temp) {
+                        this.temporary = undefined
+                    }
+                    return this.releaseTemporaryRecord(temp)
+                },
+                openHandle: (targetPath, flags, mode) => fs.open(targetPath, flags, mode),
+                onTemporaryAcquired: temp => {
+                    this.temporary = temp
+                },
+                onHandleAcquired: handle => {
+                    this.file = handle
+                },
+            })
+            this.temporary = opened.temporary
+            this.file = opened.handle
         } catch (error) {
             this.close()
             await this.waitForClose()
@@ -720,7 +735,9 @@ class ElectronFileDownload extends FileDownload {
             this.setCommitting(true)
             try {
                 if (this.options?.autoRename) {
-                    this.filePath = await commitFileWithoutOverwrite(tempPath, this.filePath, this.options.reservedPaths)
+                    this.filePath = await commitFileWithoutOverwrite(tempPath, this.filePath, this.options.reservedPaths, {
+                        mode: targetMode,
+                    })
                 } else {
                     await fs.rename(tempPath, this.filePath)
                 }

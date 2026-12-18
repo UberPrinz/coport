@@ -52,15 +52,18 @@ export interface BatchDeleteResult {
 
 interface BatchDownloadDirTask {
     topIndex: number
-    isTopLevel: boolean
     relativePath: string
+    parentRelativePath: string | null
+    baseName: string
     remotePath: string
+    isEmptyLeaf: boolean
 }
 
 interface BatchDownloadFileTask {
     topIndex: number
-    isTopLevel: boolean
     relativePath: string
+    parentRelativePath: string | null
+    baseName: string
     remotePath: string
     mode: number | undefined
     size: number
@@ -189,9 +192,38 @@ export function buildBatchDeleteConfirm (
     }
 }
 
+export function formatFailureList (failures: readonly BatchItemFailure[]): string {
+    const shown = failures.slice(0, MAX_FAILURE_SUMMARY_ITEMS).map(f => `${f.name}: ${f.message}`)
+    if (failures.length > MAX_FAILURE_SUMMARY_ITEMS) {
+        shown.push(`... and ${failures.length - MAX_FAILURE_SUMMARY_ITEMS} more`)
+    }
+    return shown.join('; ')
+}
+
+export async function verifyDirectoryNotSymlink (
+    dirPath: string,
+    backend: Pick<FileBackend, 'readlink'>,
+): Promise<'safe' | 'symlink'> {
+    if (typeof backend.readlink !== 'function') {
+        return 'symlink'
+    }
+    try {
+        const target = await backend.readlink(dirPath)
+        if (typeof target === 'string' && target.length > 0) {
+            return 'symlink'
+        }
+        return 'safe'
+    } catch (error) {
+        if (classifyBatchError(error, 'remote') === 'channel_fatal') {
+            throw error
+        }
+        return 'safe'
+    }
+}
+
 export async function runBatchDelete (
     items: readonly SFTPFile[],
-    backend: Pick<FileBackend, 'readdir' | 'unlink' | 'rmdir'>,
+    backend: Pick<FileBackend, 'readdir' | 'readlink' | 'unlink' | 'rmdir'>,
     shouldContinue: () => boolean,
     onProgress?: (progress: BatchDeleteProgress) => void,
 ): Promise<BatchDeleteResult> {
@@ -205,12 +237,13 @@ export async function runBatchDelete (
     const deleteNode = async (
         node: SFTPFile,
         topIndex: number,
+        itemErrors: BatchItemFailure[],
     ): Promise<'ok' | 'item_failed' | 'stopped' | 'fatal'> => {
         if (!shouldContinue()) {
             return 'stopped'
         }
         if (isUnsafeDeletePath(node.fullPath)) {
-            failed.push({
+            itemErrors.push({
                 path: node.fullPath,
                 name: node.name,
                 message: `Refusing to delete protected path: ${node.fullPath}`,
@@ -225,8 +258,28 @@ export async function runBatchDelete (
             failedCount: failed.length,
         })
 
-        // Strictly never follow symlinks during delete: unlink removes the symlink itself.
+        // Strictly never follow symlinks during delete: re-verify via readlink right before recursing
+        // so a directory replaced with a symlink after listing cannot redirect deletion into its target.
         if (node.isDirectory && !node.isSymlink) {
+            let linkCheck: 'safe' | 'symlink' = 'symlink'
+            try {
+                linkCheck = await verifyDirectoryNotSymlink(node.fullPath, backend)
+            } catch (error) {
+                fatalError = extractErrorMessage(error)
+                return 'fatal'
+            }
+            if (!shouldContinue()) {
+                return 'stopped'
+            }
+            if (linkCheck === 'symlink') {
+                itemErrors.push({
+                    path: node.fullPath,
+                    name: node.name,
+                    message: 'Refusing to recurse into symlink (directory was replaced after listing)',
+                })
+                return 'item_failed'
+            }
+
             let children: SFTPFile[] = []
             try {
                 children = await backend.readdir(node.fullPath)
@@ -235,7 +288,7 @@ export async function runBatchDelete (
                     fatalError = extractErrorMessage(error)
                     return 'fatal'
                 }
-                failed.push({
+                itemErrors.push({
                     path: node.fullPath,
                     name: node.name,
                     message: extractErrorMessage(error),
@@ -247,7 +300,7 @@ export async function runBatchDelete (
                 if (!shouldContinue()) {
                     return 'stopped'
                 }
-                const outcome = await deleteNode(child, topIndex)
+                const outcome = await deleteNode(child, topIndex, itemErrors)
                 if (outcome === 'stopped' || outcome === 'fatal') {
                     return outcome
                 }
@@ -273,11 +326,13 @@ export async function runBatchDelete (
                     fatalError = extractErrorMessage(error)
                     return 'fatal'
                 }
-                failed.push({
-                    path: node.fullPath,
-                    name: node.name,
-                    message: extractErrorMessage(error),
-                })
+                if (!childHadFailure) {
+                    itemErrors.push({
+                        path: node.fullPath,
+                        name: node.name,
+                        message: extractErrorMessage(error),
+                    })
+                }
                 return 'item_failed'
             }
         }
@@ -290,7 +345,7 @@ export async function runBatchDelete (
                 fatalError = extractErrorMessage(error)
                 return 'fatal'
             }
-            failed.push({
+            itemErrors.push({
                 path: node.fullPath,
                 name: node.name,
                 message: extractErrorMessage(error),
@@ -305,7 +360,8 @@ export async function runBatchDelete (
             abortedCount = items.length - i
             break
         }
-        const outcome = await deleteNode(items[i], i)
+        const itemErrors: BatchItemFailure[] = []
+        const outcome = await deleteNode(items[i], i, itemErrors)
         if (outcome === 'ok') {
             deletedCount++
             onProgress?.({
@@ -324,10 +380,20 @@ export async function runBatchDelete (
             abortedCount = items.length - i
             break
         } else {
+            const topItem = items[i]
+            if (itemErrors.length === 1 && itemErrors[0].path === topItem.fullPath) {
+                failed.push(itemErrors[0])
+            } else {
+                failed.push({
+                    path: topItem.fullPath,
+                    name: topItem.name,
+                    message: itemErrors.length > 0 ? formatFailureList(itemErrors) : 'Delete failed',
+                })
+            }
             onProgress?.({
                 completedTop: i + 1,
                 totalTop: items.length,
-                currentPath: items[i].fullPath,
+                currentPath: topItem.fullPath,
                 deletedCount,
                 failedCount: failed.length,
             })
@@ -475,24 +541,21 @@ async function tryEnterFolderDirectory (
     return { ancestors: nextAncestors, physicalDir: normalizedPath }
 }
 
-function rebaseRelativePath (
-    relativePath: string,
+function makeDirRemapKey (topIndex: number, originalRelativePath: string): string {
+    return `${topIndex}:${originalRelativePath}`
+}
+
+function resolveRemappedChildPath (
     topIndex: number,
-    isTopLevel: boolean,
-    topDirRemap: Map<number, string>,
+    parentRelativePath: string | null,
+    baseName: string,
+    dirRemap: Map<string, string>,
 ): string {
-    if (isTopLevel) {
-        return relativePath
+    if (parentRelativePath === null) {
+        return baseName
     }
-    const remappedTop = topDirRemap.get(topIndex)
-    if (!remappedTop) {
-        return relativePath
-    }
-    const slash = relativePath.indexOf('/')
-    if (slash < 0) {
-        return remappedTop
-    }
-    return `${remappedTop}${relativePath.slice(slash)}`
+    const remappedParent = dirRemap.get(makeDirRemapKey(topIndex, parentRelativePath)) ?? parentRelativePath
+    return `${remappedParent}/${baseName}`
 }
 
 interface BatchScanOutput {
@@ -519,8 +582,7 @@ async function scanBatchDownloadItems (
 
     const scanDirectory = async (
         folder: SFTPFile,
-        topIndex: number,
-        relativePath: string,
+        dirTask: BatchDownloadDirTask,
         state: FolderTraversalState,
         branch: FolderBranchContext,
     ): Promise<void> => {
@@ -538,9 +600,13 @@ async function scanBatchDownloadItems (
             }
             failed.push({
                 path: folder.fullPath,
-                name: relativePath,
+                name: dirTask.relativePath,
                 message: extractErrorMessage(error),
             })
+            return
+        }
+        if (entries.length === 0) {
+            dirTask.isEmptyLeaf = true
             return
         }
 
@@ -548,7 +614,7 @@ async function scanBatchDownloadItems (
             if (!shouldKeepRunning()) {
                 return
             }
-            const childRel = `${relativePath}/${entry.name}`
+            const childRel = `${dirTask.relativePath}/${entry.name}`
             let target: SFTPFile = entry
             if (entry.isSymlink) {
                 try {
@@ -575,19 +641,23 @@ async function scanBatchDownloadItems (
                 if (!nextBranch) {
                     continue
                 }
-                manifestDirs.push({
-                    topIndex,
-                    isTopLevel: false,
+                const childDirTask: BatchDownloadDirTask = {
+                    topIndex: dirTask.topIndex,
                     relativePath: childRel,
+                    parentRelativePath: dirTask.relativePath,
+                    baseName: entry.name,
                     remotePath: entry.fullPath,
-                })
-                await scanDirectory(entry, topIndex, childRel, state, nextBranch)
+                    isEmptyLeaf: false,
+                }
+                manifestDirs.push(childDirTask)
+                await scanDirectory(entry, childDirTask, state, nextBranch)
             } else {
                 const size = Number.isFinite(target.size) && target.size > 0 ? target.size : 0
                 manifestFiles.push({
-                    topIndex,
-                    isTopLevel: false,
+                    topIndex: dirTask.topIndex,
                     relativePath: childRel,
+                    parentRelativePath: dirTask.relativePath,
+                    baseName: entry.name,
                     remotePath: entry.fullPath,
                     mode: target.hasMode === false ? undefined : target.mode,
                     size,
@@ -639,16 +709,18 @@ async function scanBatchDownloadItems (
                     physicalDir = resolved
                 }
             }
-            manifestDirs.push({
+            const topDirTask: BatchDownloadDirTask = {
                 topIndex,
-                isTopLevel: true,
                 relativePath: item.name,
+                parentRelativePath: null,
+                baseName: item.name,
                 remotePath: item.fullPath,
-            })
+                isEmptyLeaf: false,
+            }
+            manifestDirs.push(topDirTask)
             await scanDirectory(
                 item,
-                topIndex,
-                item.name,
+                topDirTask,
                 { resolvedPaths },
                 { ancestors, physicalDir },
             )
@@ -656,8 +728,9 @@ async function scanBatchDownloadItems (
             const size = Number.isFinite(target.size) && target.size > 0 ? target.size : 0
             manifestFiles.push({
                 topIndex,
-                isTopLevel: true,
                 relativePath: item.name,
+                parentRelativePath: null,
+                baseName: item.name,
                 remotePath: item.fullPath,
                 mode: target.hasMode === false ? undefined : target.mode,
                 size,
@@ -722,24 +795,30 @@ export async function runBatchDownload (
             }
         }
 
-        // Phase 3: Create destination directories (top-level uses atomic unique naming so existing folders are never clobbered)
-        const topDirRemap = new Map<number, string>()
+        // Phase 3: Create destination directories at every nesting level with unique naming
+        // so both top-level conflicts and case-colliding sibling subdirectories stay isolated.
+        const dirRemap = new Map<string, string>()
         let createdDirCount = 0
+        let succeededEmptyDirCount = 0
         for (const dirTask of manifestDirs) {
             if (!shouldKeepRunning()) {
                 break
             }
             try {
-                if (dirTask.isTopLevel) {
-                    const actualRel = transfer.createUniqueDirectory
-                        ? await transfer.createUniqueDirectory(dirTask.relativePath)
-                        : (await transfer.createDirectory(dirTask.relativePath), dirTask.relativePath)
-                    topDirRemap.set(dirTask.topIndex, actualRel)
-                } else {
-                    const rebased = rebaseRelativePath(dirTask.relativePath, dirTask.topIndex, false, topDirRemap)
-                    await transfer.createDirectory(rebased)
-                }
+                const candidateRel = resolveRemappedChildPath(
+                    dirTask.topIndex,
+                    dirTask.parentRelativePath,
+                    dirTask.baseName,
+                    dirRemap,
+                )
+                const actualRel = transfer.createUniqueDirectory
+                    ? await transfer.createUniqueDirectory(candidateRel)
+                    : (await transfer.createDirectory(candidateRel), candidateRel)
+                dirRemap.set(makeDirRemapKey(dirTask.topIndex, dirTask.relativePath), actualRel)
                 createdDirCount++
+                if (dirTask.isEmptyLeaf) {
+                    succeededEmptyDirCount++
+                }
             } catch (error) {
                 fatalAbortError = extractErrorMessage(error)
                 transfer.cancel()
@@ -774,7 +853,12 @@ export async function runBatchDownload (
                     return
                 }
                 const task = manifestFiles[index]
-                const targetRel = rebaseRelativePath(task.relativePath, task.topIndex, task.isTopLevel, topDirRemap)
+                const targetRel = resolveRemappedChildPath(
+                    task.topIndex,
+                    task.parentRelativePath,
+                    task.baseName,
+                    dirRemap,
+                )
                 transfer.setStatus(`${Math.min(processedCount + 1, totalFiles)}/${totalFiles} · ${path.basename(targetRel)}`)
 
                 let child: FileDownload | null = null
@@ -862,7 +946,8 @@ export async function runBatchDownload (
             }
         }
 
-        if (failed.length > 0 && succeededCount === 0 && createdDirCount === 0) {
+        const hasEffectiveSuccess = succeededCount > 0 || succeededEmptyDirCount > 0
+        if (failed.length > 0 && !hasEffectiveSuccess) {
             transfer.setStatus(`Failed (${failed.length})`)
             transfer.cancel()
         } else if (failed.length > 0) {
@@ -884,14 +969,6 @@ export async function runBatchDownload (
     } finally {
         transfer.close()
     }
-}
-
-export function formatFailureList (failures: readonly BatchItemFailure[]): string {
-    const shown = failures.slice(0, MAX_FAILURE_SUMMARY_ITEMS).map(f => `${f.name}: ${f.message}`)
-    if (failures.length > MAX_FAILURE_SUMMARY_ITEMS) {
-        shown.push(`... and ${failures.length - MAX_FAILURE_SUMMARY_ITEMS} more`)
-    }
-    return shown.join('; ')
 }
 
 export function formatBatchDownloadSummary (result: BatchDownloadResult): { level: 'notice' | 'error' | null, message: string } {

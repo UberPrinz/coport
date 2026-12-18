@@ -8,6 +8,7 @@ import {
     commitFileWithoutOverwrite,
     createUniqueDirectory,
     formatConflictName,
+    openStagedFileResources,
     resolveInsideBase,
 } from '../src/utils/downloadDestination'
 import { DirectoryDownload, FileDownload, FileTransfer } from '../../tabby-core/src/api/platform'
@@ -129,6 +130,85 @@ describe('downloadDestination (conflict renaming and POSIX non-overwrite commit)
         } finally {
             await fs.rm(root, { recursive: true, force: true })
         }
+    })
+
+    it('falls back to atomic O_CREAT|O_EXCL copy when link(2) is unsupported (ENOTSUP) and never overwrites concurrent writers', async () => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'coport-dest-fat-'))
+        try {
+            const target = path.join(root, 'report.bin')
+            const tmp = path.join(root, '.coport-download-fat')
+            await fs.writeFile(tmp, 'FROM-DOWNLOAD')
+
+            let firstOpen = true
+            const committed = await commitFileWithoutOverwrite(tmp, target, new Set<string>(), {
+                mode: 0o640,
+                linkFn: async () => {
+                    throw Object.assign(new Error('Operation not supported'), { code: 'ENOTSUP' })
+                },
+                openFn: async (candidate, flags, mode) => {
+                    // Simulate another process creating target right before open('wx') executes!
+                    if (firstOpen) {
+                        firstOpen = false
+                        await fs.writeFile(candidate, 'CONCURRENT-EXTERNAL')
+                    }
+                    return fs.open(candidate, flags, mode)
+                },
+            })
+            assert.equal(path.basename(committed), 'report (1).bin')
+            assert.equal(await fs.readFile(target, 'utf8'), 'CONCURRENT-EXTERNAL')
+            assert.equal(await fs.readFile(committed, 'utf8'), 'FROM-DOWNLOAD')
+            await assert.rejects(() => fs.lstat(tmp), { code: 'ENOENT' })
+        } finally {
+            await fs.rm(root, { recursive: true, force: true })
+        }
+    })
+
+    it('releases late-delivered temporary reservation and file handle when cancel fires during async open', async () => {
+        // Boundary A: cancel arrives while reserveTemporary is in flight
+        let abortedA = false
+        let resolveTempA!: (v: { id: string, path: string }) => void
+        const releasedA: string[] = []
+        let openHandleCalledA = false
+        const promiseA = openStagedFileResources({
+            atomic: true,
+            filePath: '/tmp/a',
+            openFlag: 'wx',
+            mode: 0o644,
+            isAborted: () => abortedA,
+            reserveTemporary: () => new Promise(resolve => { resolveTempA = resolve }),
+            releaseTemporary: async temp => { releasedA.push(temp.path) },
+            openHandle: async () => {
+                openHandleCalledA = true
+                return { close: async () => undefined }
+            },
+        })
+        abortedA = true
+        resolveTempA({ id: 't1', path: '/tmp/.coport-download-t1' })
+        await assert.rejects(promiseA, /Download cancelled/)
+        assert.equal(openHandleCalledA, false)
+        assert.deepEqual(releasedA, ['/tmp/.coport-download-t1'])
+
+        // Boundary B: cancel arrives while openHandle is in flight after reserveTemporary resolved
+        let abortedB = false
+        let resolveHandleB!: (h: { close: () => Promise<void> }) => void
+        const releasedB: string[] = []
+        let closedHandleB = false
+        const promiseB = openStagedFileResources({
+            atomic: true,
+            filePath: '/tmp/b',
+            openFlag: 'wx',
+            mode: 0o644,
+            isAborted: () => abortedB,
+            reserveTemporary: async () => ({ id: 't2', path: '/tmp/.coport-download-t2' }),
+            releaseTemporary: async temp => { releasedB.push(temp.path) },
+            openHandle: () => new Promise(resolve => { resolveHandleB = resolve }),
+        })
+        await new Promise(resolve => setImmediate(resolve))
+        abortedB = true
+        resolveHandleB({ close: async () => { closedHandleB = true } })
+        await assert.rejects(promiseB, /Download cancelled/)
+        assert.equal(closedHandleB, true)
+        assert.deepEqual(releasedB, ['/tmp/.coport-download-t2'])
     })
 })
 

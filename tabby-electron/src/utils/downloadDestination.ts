@@ -132,15 +132,46 @@ export async function allocateUniqueFilePath (
     throw new Error(`Could not allocate unique file name for ${relativePath}`)
 }
 
+export interface CommitFileOptions extends ConflictResolutionOptions {
+    mode?: number
+    linkFn?: (existingPath: string, newPath: string) => Promise<void>
+    openFn?: (targetPath: string, flags: string, mode?: number) => Promise<fs.FileHandle>
+}
+
+async function copyFileToExclusiveHandle (sourcePath: string, destHandle: fs.FileHandle): Promise<void> {
+    const srcHandle = await fs.open(sourcePath, 'r')
+    try {
+        const buffer = Buffer.allocUnsafe(256 * 1024)
+        while (true) {
+            const { bytesRead } = await srcHandle.read(buffer, 0, buffer.length, null)
+            if (bytesRead <= 0) {
+                break
+            }
+            let offset = 0
+            while (offset < bytesRead) {
+                const { bytesWritten } = await destHandle.write(buffer, offset, bytesRead - offset, null)
+                if (bytesWritten <= 0) {
+                    throw new Error('Failed to write exclusive destination file')
+                }
+                offset += bytesWritten
+            }
+        }
+    } finally {
+        await srcHandle.close().catch(() => null)
+    }
+}
+
 export async function commitFileWithoutOverwrite (
     tempPath: string,
     preferredFullPath: string,
     reserved?: Set<string>,
-    options?: ConflictResolutionOptions,
+    options?: CommitFileOptions,
 ): Promise<string> {
     const dir = path.dirname(preferredFullPath)
     const baseName = path.basename(preferredFullPath)
-    let fallbackToRename = false
+    const linkFn = options?.linkFn ?? ((src: string, dst: string) => fs.link(src, dst))
+    const openFn = options?.openFn ?? ((dst: string, flags: string, mode?: number) => fs.open(dst, flags, mode))
+    let fallbackToExclusiveCopy = false
 
     for (let attempt = 0; attempt <= MAX_CONFLICT_ATTEMPTS; attempt++) {
         const candidateName = attempt === 0 ? baseName : formatConflictName(baseName, attempt, false)
@@ -150,9 +181,9 @@ export async function commitFileWithoutOverwrite (
             continue
         }
 
-        if (!fallbackToRename) {
+        if (!fallbackToExclusiveCopy) {
             try {
-                await fs.link(tempPath, candidateFull)
+                await linkFn(tempPath, candidateFull)
                 reserved?.add(key)
                 await fs.unlink(tempPath).catch(() => null)
                 return candidateFull
@@ -163,28 +194,103 @@ export async function commitFileWithoutOverwrite (
                     continue
                 }
                 if (code && HARDLINK_FALLBACK_CODES.has(code)) {
-                    fallbackToRename = true
+                    fallbackToExclusiveCopy = true
                 } else {
                     throw error
                 }
             }
         }
 
-        // Fallback for filesystems without hard link support (e.g. FAT32/exFAT):
-        // check lstat right before rename so existing files are not clobbered.
+        // Atomic O_CREAT|O_EXCL fallback for filesystems without hard link support (e.g. FAT32/exFAT):
+        // never uses POSIX rename(2), so a concurrent writer cannot be overwritten.
+        let destHandle: fs.FileHandle | null = null
         try {
-            await fs.lstat(candidateFull)
-            reserved?.add(key)
-            continue
-        } catch (statError) {
-            if (getErrnoCode(statError) !== 'ENOENT') {
-                throw statError
+            destHandle = await openFn(candidateFull, 'wx', options?.mode ?? 0o666)
+        } catch (openError) {
+            if (getErrnoCode(openError) === 'EEXIST') {
+                reserved?.add(key)
+                continue
             }
+            throw openError
         }
-        await fs.rename(tempPath, candidateFull)
-        reserved?.add(key)
-        return candidateFull
+        try {
+            await copyFileToExclusiveHandle(tempPath, destHandle)
+            await destHandle.close()
+            destHandle = null
+            if (options?.mode !== undefined) {
+                await fs.chmod(candidateFull, options.mode).catch(() => null)
+            }
+            reserved?.add(key)
+            await fs.unlink(tempPath).catch(() => null)
+            return candidateFull
+        } catch (copyError) {
+            if (destHandle) {
+                await destHandle.close().catch(() => null)
+            }
+            await fs.unlink(candidateFull).catch(() => null)
+            throw copyError
+        }
     }
 
     throw new Error(`Could not commit downloaded file without overwriting: ${preferredFullPath}`)
+}
+
+export interface StagedTemporaryRecord {
+    id?: string
+    path: string
+}
+
+export interface CancellableStagedOpenOps<THandle extends { close: () => Promise<unknown> }> {
+    atomic: boolean
+    filePath: string
+    openFlag: string
+    mode: number
+    isAborted: () => boolean
+    reserveTemporary: () => Promise<StagedTemporaryRecord>
+    releaseTemporary: (temp: StagedTemporaryRecord) => Promise<void>
+    openHandle: (targetPath: string, flags: string, mode?: number) => Promise<THandle>
+    onTemporaryAcquired?: (temp: StagedTemporaryRecord | undefined) => void
+    onHandleAcquired?: (handle: THandle | undefined) => void
+}
+
+/**
+ * Acquire staged download temporary reservation and file handle safely against concurrent cancel/close.
+ * If cancellation arrives while either async step is in flight, the late-delivered resource is always
+ * closed and released before rejecting with "Download cancelled".
+ */
+export async function openStagedFileResources<THandle extends { close: () => Promise<unknown> }> (
+    ops: CancellableStagedOpenOps<THandle>,
+): Promise<{ temporary?: StagedTemporaryRecord, handle: THandle }> {
+    let temporary: StagedTemporaryRecord | undefined = undefined
+    let handle: THandle | undefined = undefined
+    try {
+        if (ops.isAborted()) {
+            throw new Error('Download cancelled')
+        }
+        if (ops.atomic) {
+            temporary = await ops.reserveTemporary()
+            if (ops.isAborted()) {
+                throw new Error('Download cancelled')
+            }
+            ops.onTemporaryAcquired?.(temporary)
+            handle = await ops.openHandle(temporary.path, 'r+')
+        } else {
+            handle = await ops.openHandle(ops.filePath, ops.openFlag, ops.mode)
+        }
+        if (ops.isAborted()) {
+            throw new Error('Download cancelled')
+        }
+        ops.onHandleAcquired?.(handle)
+        return { temporary, handle }
+    } catch (error) {
+        if (handle) {
+            ops.onHandleAcquired?.(undefined)
+            await handle.close().catch(() => null)
+        }
+        if (temporary) {
+            ops.onTemporaryAcquired?.(undefined)
+            await ops.releaseTemporary(temporary).catch(() => null)
+        }
+        throw error
+    }
 }

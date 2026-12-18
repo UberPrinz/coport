@@ -95,10 +95,12 @@ class FakeBatchTransfer extends DirectoryDownload {
     createdFiles: FakeChildDownload[] = []
     closed = false
     private existingDirs: Set<string>
+    private caseInsensitive: boolean
 
-    constructor (existingDirs: string[] = []) {
+    constructor (existingDirs: string[] = [], caseInsensitive = false) {
         super()
-        this.existingDirs = new Set(existingDirs)
+        this.caseInsensitive = caseInsensitive
+        this.existingDirs = new Set(existingDirs.map(d => caseInsensitive ? d.toLowerCase() : d))
         this.setPendingCommit(true)
     }
     getName (): string { return 'batch' }
@@ -123,10 +125,11 @@ class FakeBatchTransfer extends DirectoryDownload {
     async createUniqueDirectory (relativePath: string): Promise<string> {
         let candidate = relativePath
         let idx = 1
-        while (this.existingDirs.has(candidate)) {
+        const keyOf = (p: string) => this.caseInsensitive ? p.toLowerCase() : p
+        while (this.existingDirs.has(keyOf(candidate))) {
             candidate = `${relativePath} (${idx++})`
         }
-        this.existingDirs.add(candidate)
+        this.existingDirs.add(keyOf(candidate))
         this.createdDirs.push(candidate)
         return candidate
     }
@@ -362,6 +365,70 @@ describe('runBatchDownload', () => {
         assert.deepEqual(attempted, ['/var/ok1.log', '/var/secret.log'])
         assert.equal(transfer2.isCancelled(), true)
     })
+
+    it('separates case-colliding nested subdirectories on case-insensitive volumes and marks all-failed non-empty dirs as failed', async () => {
+        // Case A: logs/App and logs/app on case-insensitive macOS volume must NOT merge
+        const tree: Record<string, SFTPFile[]> = {
+            '/remote/logs': [
+                makeEntry('/remote/logs', 'App', { isDirectory: true }),
+                makeEntry('/remote/logs', 'app', { isDirectory: true }),
+            ],
+            '/remote/logs/App': [makeEntry('/remote/logs/App', 'upper.txt', { size: 10 })],
+            '/remote/logs/app': [makeEntry('/remote/logs/app', 'lower.txt', { size: 10 })],
+        }
+        const backend: FileBackend = {
+            normalizePath: p => p,
+            readdir: async p => tree[p] ?? [],
+            stat: async () => { throw new Error('unused') },
+            readlink: async () => '',
+            mkdir: async () => undefined,
+            rmdir: async () => undefined,
+            unlink: async () => undefined,
+            upload: async () => undefined,
+            download: async (_p, child) => {
+                await child.write(new Uint8Array(child.getSize()))
+                await child.completeDownload()
+            },
+        }
+        const ciTransfer = new FakeBatchTransfer([], true)
+        const ciRes = await runBatchDownload([makeEntry('/remote', 'logs', { isDirectory: true })], ciTransfer, backend, {
+            isActive: () => true,
+            batchLabel: 'logs',
+        })
+        assert.equal(ciRes.succeededCount, 2)
+        assert.deepEqual(ciTransfer.createdDirs, ['logs', 'logs/App', 'logs/app (1)'])
+        assert.deepEqual(
+            ciTransfer.createdFiles.map(f => f.relativePath).sort(),
+            ['logs/App/upper.txt', 'logs/app (1)/lower.txt'],
+        )
+
+        // Case B: directory with 1 unreadable file (0 files succeeded) must fail (NOT green complete)
+        const failBackend: FileBackend = {
+            ...backend,
+            readdir: async p => p === '/remote/locked-dir' ? [makeEntry('/remote/locked-dir', 'secret.bin', { size: 50 })] : [],
+            download: async () => {
+                throw Object.assign(new Error('Permission denied'), { code: 'EACCES' })
+            },
+        }
+        const failTransfer = new FakeBatchTransfer()
+        const failRes = await runBatchDownload([makeEntry('/remote', 'locked-dir', { isDirectory: true })], failTransfer, failBackend, {
+            isActive: () => true,
+            batchLabel: 'locked-dir',
+        })
+        assert.equal(failRes.succeededCount, 0)
+        assert.equal(failRes.failed.length, 1)
+        assert.equal(failTransfer.isComplete(), false)
+        assert.equal(failTransfer.isCancelled(), true)
+
+        // Case C: genuinely empty directory with 0 errors completes cleanly
+        const emptyTransfer = new FakeBatchTransfer()
+        const emptyRes = await runBatchDownload([makeEntry('/remote', 'empty-dir', { isDirectory: true })], emptyTransfer, failBackend, {
+            isActive: () => true,
+            batchLabel: 'empty-dir',
+        })
+        assert.equal(emptyRes.failed.length, 0)
+        assert.equal(emptyTransfer.isComplete(), true)
+    })
 })
 
 describe('batch delete guardrails and runBatchDelete', () => {
@@ -413,6 +480,9 @@ describe('batch delete guardrails and runBatchDelete', () => {
                 ops.push(`readdir:${p}`)
                 return tree[p] ?? []
             },
+            readlink: async () => {
+                throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' })
+            },
             unlink: async (p: string) => {
                 ops.push(`unlink:${p}`)
                 if (p === '/work/locked.txt') {
@@ -457,6 +527,7 @@ describe('batch delete guardrails and runBatchDelete', () => {
             [makeEntry('/work', 'first.txt'), makeEntry('/work', 'second.txt'), makeEntry('/work', 'third.txt')],
             {
                 readdir: async () => [],
+                readlink: async () => { throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' }) },
                 unlink: async p => {
                     cancelOps.push(p)
                     allowContinue = false
@@ -476,6 +547,7 @@ describe('batch delete guardrails and runBatchDelete', () => {
             [makeEntry('/work', 'one.txt'), makeEntry('/work', 'two.txt')],
             {
                 readdir: async () => [],
+                readlink: async () => { throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' }) },
                 unlink: async p => {
                     lostOps.push(p)
                     throw Object.assign(new Error('Serial connection closed'), { code: 'channel_lost' })
@@ -487,5 +559,62 @@ describe('batch delete guardrails and runBatchDelete', () => {
         assert.deepEqual(lostOps, ['/work/one.txt'])
         assert.equal(lostRes.aborted, true)
         assert.equal(lostRes.abortedCount, 2)
+    })
+
+    it('refuses recursion if a listed directory was replaced by a symlink before delete, and counts failures per top-level item', async () => {
+        // Case 1: Directory replaced by symlink during confirmation dialog
+        const touched: string[] = []
+        const replacedRes = await runBatchDelete(
+            [makeEntry('/work', 'swapped-dir', { isDirectory: true, isSymlink: false })],
+            {
+                readlink: async p => p === '/work/swapped-dir' ? '/work/protected-target' : '',
+                readdir: async p => {
+                    touched.push(`readdir:${p}`)
+                    return [makeEntry('/work/swapped-dir', 'precious.txt')]
+                },
+                unlink: async p => { touched.push(`unlink:${p}`) },
+                rmdir: async p => { touched.push(`rmdir:${p}`) },
+            },
+            () => true,
+        )
+        assert.deepEqual(touched, [])
+        assert.equal(replacedRes.deletedCount, 0)
+        assert.equal(replacedRes.failed.length, 1)
+        assert.match(replacedRes.failed[0].message, /replaced after listing/)
+
+        // Case 2: 1 directory with 2 locked child files + 1 deletable file -> deleted=1, failed=1 (totalTop=2)
+        const tree: Record<string, SFTPFile[]> = {
+            '/work/locked-dir': [
+                makeEntry('/work/locked-dir', 'a.lock'),
+                makeEntry('/work/locked-dir', 'b.lock'),
+            ],
+        }
+        const countRes = await runBatchDelete(
+            [
+                makeEntry('/work', 'locked-dir', { isDirectory: true }),
+                makeEntry('/work', 'good.txt'),
+            ],
+            {
+                readlink: async () => { throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' }) },
+                readdir: async p => tree[p] ?? [],
+                unlink: async p => {
+                    if (p.endsWith('.lock')) {
+                        throw Object.assign(new Error('Permission denied'), { code: 'EACCES' })
+                    }
+                },
+                rmdir: async () => {
+                    throw Object.assign(new Error('Directory not empty'), { code: 'ENOTEMPTY' })
+                },
+            },
+            () => true,
+        )
+        assert.equal(countRes.totalTop, 2)
+        assert.equal(countRes.deletedCount, 1)
+        assert.equal(countRes.failed.length, 1)
+        assert.equal(countRes.abortedCount, 0)
+        const summary = formatBatchDeleteSummary(countRes)
+        assert.match(summary.message, /Deleted 1 of 2 items \(1 failed\)/)
+        assert.match(summary.message, /a\.lock: Permission denied/)
+        assert.match(summary.message, /b\.lock: Permission denied/)
     })
 })

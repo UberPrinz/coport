@@ -3644,6 +3644,35 @@ try {
         assert.equal(result.selectedAfterConfirm, 0, label)
         assert.equal(await readFile(join(remoteFsDir, 'sym-target', 'must-keep.txt'), 'utf8'), `${label}-safe\n`, label)
 
+        // R1 regression: directory replaced by symlink pointing to sym-target during confirm dialog must NOT delete target files
+        await mkdir(join(remoteFsDir, 'swap-dir'), { recursive: true })
+        await writeFile(join(remoteFsDir, 'swap-dir', 'temp.txt'), 'temp\n')
+        const swapOutcome = await evalJs(`(async () => {
+            const panel = cpComponent(${JSON.stringify(tabSelector + ' sftp-panel')})
+            await panel.navigate(${JSON.stringify(remoteDir)})
+            const idx = panel.filteredFileList.findIndex(x => x.name === 'swap-dir')
+            panel.onCheckboxClick(panel.filteredFileList[idx], idx, new MouseEvent('click', { bubbles: true, cancelable: true }))
+            const origBox = panel.platform.showMessageBox
+            const origError = panel.notifications.error
+            const errors = []
+            panel.notifications.error = msg => errors.push(msg)
+            panel.platform.showMessageBox = async () => {
+                const fs = require('fs')
+                fs.rmSync(${JSON.stringify(join(remoteFsDir, 'swap-dir'))}, { recursive: true, force: true })
+                fs.symlinkSync('sym-target', ${JSON.stringify(join(remoteFsDir, 'swap-dir'))})
+                return { response: 0 }
+            }
+            try {
+                await panel.deleteSelectedItems()
+                return { errors }
+            } finally {
+                panel.platform.showMessageBox = origBox
+                panel.notifications.error = origError
+            }
+        })()`, 15000)
+        assert.equal(swapOutcome.errors.some(m => /replaced after listing/i.test(m)), true, `${label}: ${JSON.stringify(swapOutcome)}`)
+        assert.equal(await readFile(join(remoteFsDir, 'sym-target', 'must-keep.txt'), 'utf8'), `${label}-safe\n`, label)
+
         await rm(remoteFsDir, { recursive: true, force: true })
         await rm(destDir, { recursive: true, force: true })
         return { label, transfersAdded: result.transfersAdded, deleted: 4, symlinkTargetPreserved: true }
