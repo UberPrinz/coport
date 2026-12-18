@@ -59,7 +59,11 @@ MVP 由 **M1、M2（并行分片 M2a ‖ M2b）、M3** 共同构成。
 
 | 里程碑 | 当前状态与实际结果 | 起止 commit／证据／交付记录／汇总 MR | 下一动作与负责方 |
 |---|---|---|---|
-| G2 方案与计划 | **已批准**：G1/G2 全部裁决已定稿入库 | Spec: [docs/specs/file-panel-multi-select.md](../specs/file-panel-multi-select.md)<br/>Plan: [docs/plans/file-panel-multi-select.md](file-panel-multi-select.md) | 进入 M1 契约冻结与多选交互实现 |
-| M1–M3 | **进行中**：正在执行 M1 | — | 按 M1 → M2a/M2b → M3 → 统一 R1/R2 审查 → Draft PR 推进 |
+| G2 方案与计划 | **已批准**：G1/G2 全部裁决已定稿入库 | `69f334f5`；Spec: [docs/specs/file-panel-multi-select.md](../specs/file-panel-multi-select.md) | 已进入工程交付 |
+| M1 | **通过**：契约冻结、纯多选状态引擎、面板复选框/修饰键/操作条/键盘流与 L0 单测（55/55） | `aed89b74` | 已交接 M2a |
+| M2a | **通过**：防覆盖落盘引擎、平台批量下载、聚合进度/级联取消/Finder 路径修复、ADB/Serial 后端适配与 L0 单测（61/61） | `d2869636` | 已交接 M2b |
+| M2b | **通过**：批量下载/删除纯编排引擎、安全护栏与 `SFTPDeleteModalComponent` 批量模式（62/62） | `370d9b00` | 已交接 M3 |
+| M3 | **通过**：面板与菜单接线、三端无头 L2 端到端回归（`coport_shells.py` SSH+ADB、`coport_serial_fs.mjs` Serial `controlInterrupts=0`）与全量 L0（170/170） | `22a2d7e9` | 已进入统一 R1 审查 |
+| R1 / R2 | **已完成 2 轮封顶审查**：R1（`codex` 只读）检出 1 P0 + 1 P1 + 4 P2，全部于 `813d7760` 修复；R2（`codex` 只读）确认原 6 项全关闭，并提出 `ENOTSUP` 降级拷贝可见性与可取消两项增量项，已在最终提交闭环并通过 174/174 L0 + 隔离打包校验 + SSH/ADB/Serial 双套严格无头 L2 回归 | R1 修复 `813d7760`；R2 收口见当前分支 HEAD | 推送分支并创建 Draft PR，等待 CI 与沈悦 G3/G4 终验 |
 
-MVP 进展：已获 G2 批准，进入工程交付阶段（M1 启动）。
+MVP 进展：工程交付、全量无头自动化验证与 R1/R2 审查闭环已完成，当前以 Draft PR 交付等待远端 CI 与沈悦 G3/G4 终验。

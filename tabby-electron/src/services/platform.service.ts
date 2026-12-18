@@ -732,13 +732,25 @@ class ElectronFileDownload extends FileDownload {
                 await this.waitForClose()
                 throw new Error('Download cancelled')
             }
-            this.setCommitting(true)
             try {
                 if (this.options?.autoRename) {
                     this.filePath = await commitFileWithoutOverwrite(tempPath, this.filePath, this.options.reservedPaths, {
                         mode: targetMode,
+                        isAborted: () => this.isCommitAborted(),
+                        onCommittingChange: committing => {
+                            if (committing) {
+                                this.setCommitting(true)
+                            } else {
+                                const cancelRequested = this.consumeCancelRequestedDuringCommit()
+                                this.setCommitting(false)
+                                if (cancelRequested) {
+                                    this.cancel()
+                                }
+                            }
+                        },
                     })
                 } else {
+                    this.setCommitting(true)
                     await fs.rename(tempPath, this.filePath)
                 }
             } catch (error) {

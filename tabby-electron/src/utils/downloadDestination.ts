@@ -136,25 +136,42 @@ export interface CommitFileOptions extends ConflictResolutionOptions {
     mode?: number
     linkFn?: (existingPath: string, newPath: string) => Promise<void>
     openFn?: (targetPath: string, flags: string, mode?: number) => Promise<fs.FileHandle>
+    isAborted?: () => boolean
+    onCommittingChange?: (committing: boolean) => void
+    copyChunkSize?: number
 }
 
-async function copyFileToExclusiveHandle (sourcePath: string, destHandle: fs.FileHandle): Promise<void> {
+async function copyFileToExclusiveHandle (
+    sourcePath: string,
+    destHandle: fs.FileHandle,
+    isAborted?: () => boolean,
+    chunkSize = 256 * 1024,
+): Promise<void> {
     const srcHandle = await fs.open(sourcePath, 'r')
     try {
-        const buffer = Buffer.allocUnsafe(256 * 1024)
+        const buffer = Buffer.allocUnsafe(chunkSize)
         while (true) {
+            if (isAborted?.()) {
+                throw new Error('Download cancelled')
+            }
             const { bytesRead } = await srcHandle.read(buffer, 0, buffer.length, null)
             if (bytesRead <= 0) {
                 break
             }
             let offset = 0
             while (offset < bytesRead) {
+                if (isAborted?.()) {
+                    throw new Error('Download cancelled')
+                }
                 const { bytesWritten } = await destHandle.write(buffer, offset, bytesRead - offset, null)
                 if (bytesWritten <= 0) {
                     throw new Error('Failed to write exclusive destination file')
                 }
                 offset += bytesWritten
             }
+        }
+        if (isAborted?.()) {
+            throw new Error('Download cancelled')
         }
     } finally {
         await srcHandle.close().catch(() => null)
@@ -174,6 +191,9 @@ export async function commitFileWithoutOverwrite (
     let fallbackToExclusiveCopy = false
 
     for (let attempt = 0; attempt <= MAX_CONFLICT_ATTEMPTS; attempt++) {
+        if (options?.isAborted?.()) {
+            throw new Error('Download cancelled')
+        }
         const candidateName = attempt === 0 ? baseName : formatConflictName(baseName, attempt, false)
         const candidateFull = path.join(dir, candidateName)
         const key = normalizeReservationKey(candidateFull, options)
@@ -182,12 +202,14 @@ export async function commitFileWithoutOverwrite (
         }
 
         if (!fallbackToExclusiveCopy) {
+            options?.onCommittingChange?.(true)
             try {
                 await linkFn(tempPath, candidateFull)
                 reserved?.add(key)
                 await fs.unlink(tempPath).catch(() => null)
                 return candidateFull
             } catch (error) {
+                options?.onCommittingChange?.(false)
                 const code = getErrnoCode(error)
                 if (code === 'EEXIST') {
                     reserved?.add(key)
@@ -201,8 +223,12 @@ export async function commitFileWithoutOverwrite (
             }
         }
 
+        if (options?.isAborted?.()) {
+            throw new Error('Download cancelled')
+        }
+
         // Atomic O_CREAT|O_EXCL fallback for filesystems without hard link support (e.g. FAT32/exFAT):
-        // never uses POSIX rename(2), so a concurrent writer cannot be overwritten.
+        // never calls rename(2), remains cancellable throughout copy, and cleans up incomplete target on abort/error.
         let destHandle: fs.FileHandle | null = null
         try {
             destHandle = await openFn(candidateFull, 'wx', options?.mode ?? 0o666)
@@ -214,16 +240,21 @@ export async function commitFileWithoutOverwrite (
             throw openError
         }
         try {
-            await copyFileToExclusiveHandle(tempPath, destHandle)
+            await copyFileToExclusiveHandle(tempPath, destHandle, options?.isAborted, options?.copyChunkSize)
             await destHandle.close()
             destHandle = null
+            if (options?.isAborted?.()) {
+                throw new Error('Download cancelled')
+            }
             if (options?.mode !== undefined) {
                 await fs.chmod(candidateFull, options.mode).catch(() => null)
             }
+            options?.onCommittingChange?.(true)
             reserved?.add(key)
             await fs.unlink(tempPath).catch(() => null)
             return candidateFull
         } catch (copyError) {
+            options?.onCommittingChange?.(false)
             if (destHandle) {
                 await destHandle.close().catch(() => null)
             }

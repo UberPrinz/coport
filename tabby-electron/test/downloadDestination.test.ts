@@ -158,6 +158,33 @@ describe('downloadDestination (conflict renaming and POSIX non-overwrite commit)
             assert.equal(await fs.readFile(target, 'utf8'), 'CONCURRENT-EXTERNAL')
             assert.equal(await fs.readFile(committed, 'utf8'), 'FROM-DOWNLOAD')
             await assert.rejects(() => fs.lstat(tmp), { code: 'ENOENT' })
+
+            // Cancel mid-copy during ENOTSUP fallback: aborts cleanly, deletes partial destination, and keeps committing=false during copy
+            const cancelTmp = path.join(root, '.coport-download-cancel-copy')
+            const cancelTarget = path.join(root, 'large-fat.bin')
+            await fs.writeFile(cancelTmp, Buffer.alloc(64 * 1024, 0x61))
+            let aborted = false
+            let checks = 0
+            const committingEvents: boolean[] = []
+            await assert.rejects(
+                () => commitFileWithoutOverwrite(cancelTmp, cancelTarget, new Set<string>(), {
+                    copyChunkSize: 8 * 1024,
+                    linkFn: async () => {
+                        throw Object.assign(new Error('Operation not supported'), { code: 'ENOTSUP' })
+                    },
+                    onCommittingChange: v => { committingEvents.push(v) },
+                    isAborted: () => {
+                        checks++
+                        if (checks >= 4) {
+                            aborted = true
+                        }
+                        return aborted
+                    },
+                }),
+                /Download cancelled/,
+            )
+            assert.deepEqual(committingEvents, [true, false, false])
+            await assert.rejects(() => fs.lstat(cancelTarget), { code: 'ENOENT' })
         } finally {
             await fs.rm(root, { recursive: true, force: true })
         }
